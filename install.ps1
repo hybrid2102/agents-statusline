@@ -372,12 +372,30 @@ console.log(current ? `replaced|${backup}|${current.command || ''}` : `added|${b
 
 # An absolute path with forward slashes works whichever shell Claude Code runs the command
 # with: "~" is expanded by bash, but not by cmd.exe nor by every PowerShell version.
-$scriptPath = (Resolve-Path -LiteralPath $target).Path -replace '\\', '/'
+$resolvedTarget = (Resolve-Path -LiteralPath $target).Path
+$scriptPath = $resolvedTarget -replace '\\', '/'
 $command = 'node "' + $scriptPath + '"'
 if ($Provider -in @('Copilot', 'Antigravity')) {
     if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
         # Both CLIs run commands with sh on Unix. Protect shell metacharacters in the path.
         $command = "node '" + $scriptPath.Replace("'", "'\''") + "'"
+    } elseif ($Provider -eq 'Antigravity') {
+        # Antigravity CLI on Windows runs statusLine.command through cmd /c with Go's
+        # argument escaping, which turns embedded quotes into literal \" for node.
+        $antigravityPath = $scriptPath
+        if ($antigravityPath -match '[\s&^%!()]') {
+            try {
+                $shortDir = (New-Object -ComObject Scripting.FileSystemObject).GetFolder([System.IO.Path]::GetDirectoryName($resolvedTarget)).ShortPath
+                if ($shortDir) {
+                    $antigravityPath = ($shortDir -replace '\\', '/') + '/' + [System.IO.Path]::GetFileName($resolvedTarget)
+                }
+            } catch {}
+        }
+        if ($antigravityPath -notmatch '[\s&^%!()]') {
+            $command = 'node ' + $antigravityPath
+        } else {
+            Write-Line '  Note: Antigravity CLI on Windows cannot run quoted paths; use -ScriptDir without spaces if the status line fails.' 'Yellow'
+        }
     }
     $command += ' --provider ' + $Provider.ToLowerInvariant()
 }

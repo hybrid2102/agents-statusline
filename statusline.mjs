@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// version: 2.0.0
+// version: 2.0.1
 //
 // A status line for coding agents that answers five questions at a glance:
 //

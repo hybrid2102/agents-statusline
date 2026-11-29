@@ -112,7 +112,12 @@ Describe 'install.ps1' {
             $run = Invoke-Installer $scriptDir $configDir -Provider $Client
             $run.ExitCode | Should -Be 0 -Because $run.Output
             $settings = Read-SettingFile $configDir
-            $settings.statusLine.command | Should -Match ('^node .*statusline\.mjs["''] --provider ' + $Flag + '$')
+            if ($Client -eq 'Antigravity' -and [System.IO.Path]::DirectorySeparatorChar -eq '\') {
+                $settings.statusLine.command | Should -Not -Match '"'
+                $settings.statusLine.command | Should -Match '^node [^\s"]+\.mjs --provider antigravity$'
+            } else {
+                $settings.statusLine.command | Should -Match ('^node .*statusline\.mjs["''] --provider ' + $Flag + '$')
+            }
             $settings.statusLine.type | Should -Be 'command'
             $settings.statusLine.padding | Should -Be 2
             $settings.footer.showCustom | Should -BeFalse

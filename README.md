@@ -175,7 +175,8 @@ in `~/.claude` or a shared directory chosen with `-ScriptDir`.
 
 For a manual setup, download the same script as shown below. In Copilot and Antigravity,
 set `statusLine.type` to `command` and use `node "/absolute/path/statusline.mjs" --provider copilot`
-or `node "/absolute/path/statusline.mjs" --provider antigravity` as `statusLine.command`.
+or `node "/absolute/path/statusline.mjs" --provider antigravity` as `statusLine.command`
+(on Windows in Antigravity, omit the quotes around the path: `node C:/Users/you/.claude/statusline.mjs --provider antigravity`).
 In Codex, register it on the host running the connected app server and then select it in
 the TUI.
 
