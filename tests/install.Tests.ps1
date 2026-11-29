@@ -12,9 +12,9 @@ BeforeAll {
     # still be writing into TestDrive when Pester removes it
     $env:STATUSLINE_NO_UPDATE_CHECK = '1'
 
-    function Invoke-Installer([string]$ScriptDir, [string]$ConfigDir, [switch]$Force) {
+    function Invoke-Installer([string]$ScriptDir, [string]$ConfigDir, [switch]$Force, [string]$Provider = 'Claude') {
         $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-File', $script:Installer,
-            '-ScriptDir', $ScriptDir, '-ConfigDir', $ConfigDir, '-NonInteractive')
+            '-ScriptDir', $ScriptDir, '-ConfigDir', $ConfigDir, '-NonInteractive', '-Provider', $Provider)
         if ($Force) { $arguments += '-Force' }
         $output = & $script:Shell @arguments *>&1 | Out-String
         [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
@@ -69,10 +69,86 @@ Describe 'install.ps1' {
             $skill | Should -Not -Match "`r"
         }
 
-        It 'finishes with a successful test run' {
-            $run = Invoke-Installer $scriptDir $configDir
-            $run.Output | Should -Match 'Opus \(sample\)'
-            $run.Output | Should -Match 'Done\.'
+        It 'renders the full sample even if the calling terminal is narrow' {
+            $previousColumns = $env:COLUMNS
+            try {
+                $env:COLUMNS = '60'
+                $run = Invoke-Installer $scriptDir $configDir
+                $run.ExitCode | Should -Be 0 -Because $run.Output
+                $run.Output | Should -Match 'Opus \(sample\)'
+                Test-Path -LiteralPath (Join-Path $configDir 'settings.json') | Should -BeTrue
+            } finally {
+                $env:COLUMNS = $previousColumns
+            }
+        }
+
+        It 'keeps synthetic usage out of the Orca pane that runs the installer' {
+            $savedEnvironment = @{}
+            foreach ($name in @('ORCA_PANE_KEY', 'TMPDIR', 'TEMP', 'TMP')) {
+                $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+                [Environment]::SetEnvironmentVariable($name, $TestDrive)
+            }
+            try {
+                $run = Invoke-Installer $scriptDir $configDir
+                $run.ExitCode | Should -Be 0 -Because $run.Output
+                @(Get-ChildItem -LiteralPath $TestDrive -Filter 'claude-statusline-orca-*') | Should -HaveCount 0
+            } finally {
+                foreach ($name in $savedEnvironment.Keys) {
+                    [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name])
+                }
+            }
+        }
+    }
+
+    Context 'when selecting another JSON-based CLI' {
+        It 'points <Client> at the shared script and preserves footer and hook settings' -TestCases @(
+            @{ Client = 'Copilot'; Flag = 'copilot' }
+            @{ Client = 'Antigravity'; Flag = 'antigravity' }
+        ) {
+            param($Client, $Flag)
+            $original = '{"footer":{"showCustom":false},"hooks":{"Stop":[]},"statusLine":{"padding":2,"command":"old"}}'
+            Set-Content -LiteralPath (Join-Path $configDir 'settings.json') -Value $original -NoNewline
+
+            $run = Invoke-Installer $scriptDir $configDir -Provider $Client
+            $run.ExitCode | Should -Be 0 -Because $run.Output
+            $settings = Read-SettingFile $configDir
+            $settings.statusLine.command | Should -Match ('^node .*statusline\.mjs["''] --provider ' + $Flag + '$')
+            $settings.statusLine.type | Should -Be 'command'
+            $settings.statusLine.padding | Should -Be 2
+            $settings.footer.showCustom | Should -BeFalse
+            $settings.hooks.Stop | Should -HaveCount 0
+            Test-Path (Join-Path $configDir 'skills') | Should -BeFalse
+            $backups = Get-Backup $configDir
+            $backups | Should -HaveCount 1
+            Get-Content -Raw -LiteralPath $backups[0].FullName | Should -Be $original
+
+            $repeated = Invoke-Installer $scriptDir $configDir -Provider $Client
+            $repeated.ExitCode | Should -Be 0 -Because $repeated.Output
+            Get-Backup $configDir | Should -HaveCount 1
+        }
+    }
+
+    Context 'when registering the Codex MCP server' {
+        It 'backs up an existing config in a relative profile after Set-Location' -Skip:(-not (Get-Command codex -CommandType Application -ErrorAction SilentlyContinue)) {
+            $original = '# existing Codex settings'
+            $configFile = Join-Path $configDir 'config.toml'
+            Set-Content -LiteralPath $configFile -Value $original -Encoding ascii -NoNewline
+            $launcher = Join-Path $TestDrive 'install-from-new-location.ps1'
+            Set-Content -LiteralPath $launcher -Encoding ascii -Value @'
+param($Installer, $ProfileParent, $RelativeProfile, $ScriptDir)
+Set-Location -LiteralPath $ProfileParent
+& $Installer -Provider Codex -ConfigDir $RelativeProfile -ScriptDir $ScriptDir -NonInteractive
+exit $LASTEXITCODE
+'@
+
+            $profileLeaf = Split-Path $configDir -Leaf
+            $output = & $script:Shell -NoProfile -ExecutionPolicy Bypass -NonInteractive -File $launcher `
+                $script:Installer $TestDrive $profileLeaf $scriptDir *>&1 | Out-String
+            $LASTEXITCODE | Should -Be 0 -Because $output
+            $backups = @(Get-ChildItem -LiteralPath $configDir -Filter 'config.toml.bak-*')
+            $backups | Should -HaveCount 1
+            Get-Content -Raw -LiteralPath $backups[0].FullName | Should -Be $original
+            Get-Content -Raw -LiteralPath $configFile | Should -Match '\[mcp_servers\.agents-statusline\]'
         }
     }
 

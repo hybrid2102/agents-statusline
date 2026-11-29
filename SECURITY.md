@@ -1,12 +1,13 @@
 # Security
 
-A status line runs on every refresh of every Claude Code session, with your user's
-permissions. That deserves a plain statement of what it touches.
+A status line runs on each refresh with your user's permissions.
 
 ## What the status line reads and runs
 
-- **The JSON Claude Code sends on stdin.** It includes paths, the session name and usage
-  figures. Nothing from it is written anywhere, except when you enable debug mode (below).
+- **The session state the CLI sends.** Claude Code, Copilot and Antigravity send JSON on
+  stdin to a new process. Codex sends the displayed thread's snapshot in MCP resource
+  requests to a persistent process. These inputs stay in memory, except for Claude Code's
+  optional debug capture described below.
 - **`.claude.json` of the active profile**, only to read the `oauthAccount.emailAddress`
   field. Nothing else in the file is used, and no credential is read: OAuth tokens live in
   a separate file this project never opens.
@@ -27,13 +28,13 @@ requests all go to GitHub, and only for updates:
   sample data succeeds. The previous script is kept as `statusline.mjs.bak-<version>`.
   The changelog is then read from `raw.githubusercontent.com` to report what changed.
 
-- **Orca, on `127.0.0.1` only.** When the session runs in an [Orca](https://github.com/stablyai/orca)
-  terminal (`ORCA_PANE_KEY` is set) and the input carries usage windows, a detached process
-  posts `rate_limits` (the 5-hour and 7-day percentages and reset times) to the local port
+- **Orca, on `127.0.0.1` only.** When Claude Code runs in an [Orca](https://github.com/stablyai/orca)
+  terminal (`ORCA_PANE_KEY` is set), a detached process posts the available 5-hour and 7-day
+  percentages and reset times, session ID and model ID to the local port
   Orca published, with the token Orca gave the terminal, read from the environment or from
-  the file `ORCA_AGENT_HOOK_ENDPOINT` names. Nothing else from the input is sent. It happens
-  at most every 15 seconds per pane; the time of the last post is kept in
-  `claude-statusline-orca-<hash>` in your temp folder.
+  the file `ORCA_AGENT_HOOK_ENDPOINT` names. Reports are spaced by 15 seconds per pane, with
+  an exception for the first usage report after a model-only update. The last report's time
+  and type are kept in `claude-statusline-orca-<hash>` in your temp folder.
 
 The checksum proves that the download is intact and is the file CI published with the
 release. It cannot protect against a compromise of the GitHub repository itself, which
@@ -47,9 +48,10 @@ each input is copied to `claude-statusline-input.json` in your temp folder. Dele
 ## What the installer changes
 
 - Copies `statusline.mjs` to `~/.claude` (or `-ScriptDir`).
-- Sets the `statusLine` key of each chosen profile's `settings.json`, after writing a
-  timestamped backup next to it. No other key is modified.
-- Writes `skills/statusline-update/SKILL.md` in each chosen profile. Its `allowed-tools`
+- Sets the `statusLine` command and type in the chosen Claude Code, Copilot or Antigravity
+  `settings.json`. For Codex it registers `agents-statusline` through `codex mcp add`.
+  Existing configuration files are backed up first.
+- Writes `skills/statusline-update/SKILL.md` in each chosen Claude profile. Its `allowed-tools`
   pre-approves exactly one command, `node "<script>" --update`, and
   `disable-model-invocation` means only you can start it.
 - Never elevates itself and never touches anything outside those folders.

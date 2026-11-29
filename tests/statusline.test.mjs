@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -384,6 +385,106 @@ describe('command line', () => {
   });
 });
 
+describe('provider entry points', () => {
+  const env = { ...withoutOrca(), STATUSLINE_NO_UPDATE_CHECK: '1', COLUMNS: '' };
+  const run = (args, input) => {
+    const child = spawnSync(process.execPath, [script, ...args], { input, encoding: 'utf8', env, timeout: 5000 });
+    assert.equal(child.status, 0, child.stderr || child.error?.message);
+    return child.stdout.trim();
+  };
+
+  it('uses current Copilot context and AI credits when the nominal context differs', () => {
+    const line = run(['--provider', 'copilot'], JSON.stringify({
+      username: 'octocat', model: { display_name: 'Auto → GPT-6 (high)' },
+      context_window: { current_context_tokens: 160000, current_context_used_percentage: 80, used_percentage: 16 },
+      ai_used: { total_nano_aiu: 1421234567 }, cost: { total_premium_requests: 8 },
+    }));
+    assert.match(plain(line), /👤 octocat.*Auto → GPT-6 \(high\).*🧠 160k 80%.*💰 1\.42 AIC/);
+    assert.ok(line.includes(YELLOW));
+    assert.doesNotMatch(plain(line), /16%|8 req|\.claude/);
+  });
+
+  it('uses Copilot legacy requests and can show tokens before the window size is known', () => {
+    const line = run(['--provider', 'copilot'], JSON.stringify({
+      context_window: { current_context_tokens: 1234 },
+      cost: { total_premium_requests: 2 },
+    }));
+    assert.equal(plain(line), '🧠 1k  💰 2 req');
+  });
+
+  it('uses Antigravity quota and renders inside its live terminal width', () => {
+    const data = {
+      email: 'example@example.com', conversation_title: 'My Antigravity session',
+      model: { display_name: 'Gemini 4 (Medium)', effort: 'medium' },
+      cost: { total_usd: 1.25 },
+      terminal_width: 100,
+      quota: {
+        'gemini-weekly': { remaining_fraction: 0.4, reset_in_seconds: 3.5 * DAY / 1000 },
+        disabled: { remaining_fraction: 0, disabled: true },
+        amount: { remaining_amount: 500 },
+      },
+    };
+    const full = plain(run(['--provider', 'antigravity'], JSON.stringify(data)));
+    const narrow = run(['--provider', 'antigravity'], JSON.stringify({ ...data, terminal_width: 23 }));
+    assert.match(full, /👤 example.*Gemini 4 \(Medium\).*🔴 gemini 7d 60%→120%/);
+    assert.doesNotMatch(full, /· medium|disabled|amount|\$1\.25/i);
+    assert.ok(visibleWidth(narrow) <= 23);
+    assert.match(plain(narrow), /gemini 7d 60%→120%/);
+  });
+
+  it('advertises the Codex footer and renders the snapshot supplied with each read', () => {
+    const resource = 'ui://agents-statusline/footer';
+    const stateKey = 'com.openai/codex-statusline-state';
+    const seconds = Math.floor(Date.now() / 1000) + 2 * 3600;
+    const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+    const input = [
+      request(1, 'initialize'),
+      request(undefined, 'notifications/initialized'),
+      request(2, 'tools/list'),
+      request(3, 'resources/read', { uri: resource, _meta: { [stateKey]: {
+        account: { rate_limits: [
+          { limit_id: 'other', primary_limit: { used_percent: 9, window_minutes: 300, resets_at: seconds } },
+          { limit_id: 'codex', primary_limit: { used_percent: 90, window_minutes: 300, resets_at: seconds } },
+        ] },
+        thread: {
+          name: 'Révision\nCodex', model: { display_name: 'GPT-6', reasoning_level: 'high', service_tier: 'fast' },
+          usage: { context: { used_tokens: 123456, used_percentage: 72 } },
+        },
+      } } }),
+      request(4, 'resources/read', { uri: resource, _meta: { [stateKey]: {
+        thread: { model: { display_name: 'Another model' }, usage: { cost: { total_cost_usd: 0.5 } } },
+      } } }),
+      request(5, 'resources/read', { uri: 'ui://unknown/footer' }),
+    ];
+    const replies = run(['--codex-mcp'], input.map(message => JSON.stringify(message)).join('\r\n')).split(/\r?\n/).map(line => JSON.parse(line));
+    assert.deepEqual(replies.map(reply => reply.id), [1, 2, 3, 4, 5]);
+    assert.ok(replies[0].result.capabilities.resources);
+    assert.deepEqual(replies[1].result.tools[0]._meta['openai/ui'].entrypoints, [{ type: 'statusline', resourceUri: resource }]);
+    const [first] = replies[2].result.contents;
+    const tree = JSON.parse(first.text);
+    assert.equal(first.mimeType, 'application/json');
+    assert.equal(tree.type, 'row');
+    assert.equal(tree.props.gap, 2);
+    assert.match(first.text, /Révision Codex.*GPT-6.*high.*123k.*72%.*5h.*90%/);
+    assert.match(first.text, /"color":"red"/);
+    assert.doesNotMatch(first.text, /9%|\\u001b|\.claude/);
+    assert.match(replies[3].result.contents[0].text, /Another model.*~\$0\.50/);
+    assert.doesNotMatch(replies[3].result.contents[0].text, /90%|Révision/);
+    assert.equal(replies[4].error.code, -32602);
+  });
+
+  it('keeps the Codex footer valid when the text limit falls on an emoji', () => {
+    const uri = 'ui://agents-statusline/footer';
+    const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: {
+      uri,
+      _meta: { 'com.openai/codex-statusline-state': { thread: { name: `${'a'.repeat(511)}🙂tail` } } },
+    } });
+    const { text } = JSON.parse(run(['--codex-mcp'], input)).result.contents[0];
+    const tree = JSON.parse(text);
+    assert.equal(tree.children[0].children[0], `🔖 ${'a'.repeat(511)}🙂`);
+  });
+});
+
 describe('updates', () => {
   const source = fs.readFileSync(script, 'utf8');
   const versioned = v => source.replace(/^\/\/ version: .*$/m, `// version: ${v}`);
@@ -513,12 +614,12 @@ describe('Orca', () => {
   };
   const rl = fixture().rate_limits;
 
-  it('reports only from an Orca pane, with windows, outside background jobs', () => {
+  it('reports usage or live model from an Orca pane, outside background jobs', () => {
     const pane = { ORCA_PANE_KEY: 'tab:1' };
     assert.equal(orcaPane(fixture(), pane), 'tab:1');
     assert.equal(orcaPane(fixture(), {}), null);
     assert.equal(orcaPane(fixture(), { ...pane, CLAUDE_JOB_DIR: '/x' }), null);
-    assert.equal(orcaPane({ ...fixture(), rate_limits: undefined }, pane), null);
+    assert.equal(orcaPane({ ...fixture(), rate_limits: undefined }, pane), 'tab:1');
     assert.equal(orcaPane({ rate_limits: {} }, pane), null);
   });
 
@@ -530,6 +631,15 @@ describe('Orca', () => {
     assert.equal(orcaDue('a', 1015e3, dir), true);
     // a clock that went back does not block posting
     assert.equal(orcaDue('a', 900e3, dir), true);
+  });
+
+  it('allows usage after a model-only report and throttles subsequent reports', () => {
+    const dir = tmp();
+    assert.equal(orcaDue('a', 1000e3, dir, 'model'), true);
+    assert.equal(orcaDue('a', 1001e3, dir, 'model'), false);
+    assert.equal(orcaDue('a', 1002e3, dir), true);
+    assert.equal(orcaDue('a', 1003e3, dir), false);
+    assert.equal(orcaDue('a', 1004e3, dir, 'model'), false);
   });
 
   it('prefers the endpoint file, in either syntax, to the environment', () => {
@@ -563,10 +673,9 @@ describe('Orca', () => {
     assert.equal(await forwardToOrca(rl, { env: { ORCA_PANE_KEY: 'p', ORCA_AGENT_HOOK_PORT: '1', ORCA_AGENT_HOOK_TOKEN: 't' }, post: refused }), false);
   });
 
-  it('reaches Orca from a real render without holding up the line', async () => {
+  it('forwards the first Claude quota after a model-only update in the same Orca pane', async () => {
     const dir = tmp();
     let resolve;
-    const received = new Promise(r => (resolve = r));
     const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', c => (body += c));
@@ -585,17 +694,30 @@ describe('Orca', () => {
         ORCA_AGENT_HOOK_PORT: String(server.address().port),
         ORCA_AGENT_HOOK_TOKEN: 'secret',
       };
-      const child = spawn(process.execPath, [script], { env });
-      let out = '';
-      child.stdout.on('data', c => (out += c));
-      child.stdin.end(fs.readFileSync(path.join(here, 'fixtures', 'input.json')));
-      await new Promise(r => child.on('close', r));
-      assert.match(plain(out), /🤖 Opus 5\.5/);
-      const got = await Promise.race([received, new Promise((_, no) => setTimeout(() => no(new Error('no post')), 5000))]);
+      const data = fixture();
+      const input = JSON.stringify({ ...data, rate_limits: { ...rl, other_window: { used_percentage: 100 } } });
+      const copilot = spawnSync(process.execPath, [script, '--provider', 'copilot'], { input, env, encoding: 'utf8' });
+      assert.equal(copilot.status, 0, copilot.stderr);
+      assert.deepEqual(fs.readdirSync(dir), []);
+      const report = async input => {
+        const received = new Promise(r => (resolve = r));
+        const child = spawn(process.execPath, [script], { env });
+        let out = '';
+        child.stdout.on('data', c => (out += c));
+        child.stdin.end(input);
+        await new Promise(r => child.on('close', r));
+        assert.match(plain(out), /🤖 Opus 5\.5/);
+        const result = await Promise.race([received, delay(5000, null, { ref: false })]);
+        assert.ok(result, 'Orca did not receive the report');
+        return result;
+      };
+      const modelOnly = await report(JSON.stringify({ ...data, rate_limits: undefined }));
+      assert.deepEqual(JSON.parse(modelOnly.body.payload), { session_id: data.session_id, model: { id: data.model.id } });
+      const got = await report(input);
       assert.equal(got.url, '/statusline/claude');
       assert.equal(got.token, 'secret');
       assert.equal(got.body.paneKey, 'tab:e2e');
-      assert.deepEqual(JSON.parse(got.body.payload), { rate_limits: rl });
+      assert.deepEqual(JSON.parse(got.body.payload), { rate_limits: rl, session_id: data.session_id, model: { id: data.model.id } });
     } finally {
       server.close();
     }

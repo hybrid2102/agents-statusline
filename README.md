@@ -5,9 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 18+](https://img.shields.io/badge/node-%E2%89%A518-339933)
 
-A [status line](https://code.claude.com/docs/en/statusline) for Claude Code that tells you
-at a glance whether you can **push harder or should slow down**, and stays quiet the rest of
-the time.
+A terminal status line for **Claude Code, Codex CLI, GitHub Copilot CLI, and Antigravity CLI**.
+See your active model, context, Git state and available usage at a glance.
 
 ![Three examples of the status line](docs/preview.svg)
 
@@ -35,9 +34,9 @@ The segments answer five questions, left to right:
 
 ### The budget light 🟢 🟡 🔴
 
-Subscriptions are limited by two rolling windows, 5 hours and 7 days. For each one the line
-shows how much you have used, **where you will land at the reset if you keep this pace**, and
-how long until the reset:
+Claude Code and Codex commonly report 5-hour and 7-day rolling windows. For each one the
+line shows how much you have used, **where you will land at the reset if you keep this
+pace**, and how long until the reset.
 
 ```
 🟢 5h 20%→40% (2h30m) · 7d 25%→51% (3d13h)
@@ -55,8 +54,13 @@ The projection is `used ÷ fraction of the window elapsed`: 20% used half-way th
 The colour goes by the projection, not by how much you have used: 50% of the weekly budget
 gone after two days is red (projection 175%), even though "50%" alone would not look
 worrying. In the first 10% of a window the projection is too noisy to mean anything, so the
-line shows usage only and judges it more cautiously. On a pay-as-you-go account there are
-no windows, and the session cost in dollars is shown instead.
+line shows usage only and judges it more cautiously. When the CLI supplies a session cost
+without usage windows, the line shows that cost.
+
+Antigravity supplies quota by bucket. The line shows each available percentage, projects
+weekly buckets, and shows reset times when available. Copilot supplies AI credits or legacy
+premium requests for the current session. For account-wide Copilot usage, enable `quota`
+in Copilot's `/statusline` picker.
 
 ### Context 🧠
 
@@ -82,15 +86,14 @@ blocks you: conflicts (`!2`), an operation left half-way (`REBASE`, `MERGE`, `PI
 
 - **📁 project**, with the sub-folder if you are working inside one (`acme-web/src/…/api`)
   and `+N` for extra folders added to the session.
-- **🤖 model · effort · advisor**, plus the output style when it is not the default. The
-  advisor (`advisor opus`) is read from `advisorModel` in the settings files, because Claude
-  Code does not send it to the status line; a per-session `--advisor` flag is not visible. **⚡** marks fast
-  mode, the only engine setting that costs more and therefore gets a colour.
+- **🤖 model · effort · advisor**, where the CLI supplies them. Claude Code's advisor
+  (`advisor opus`) comes from `advisorModel` in its settings files. **⚡** marks fast mode
+  in Claude Code and Codex.
 - **👤 account**, always first: the part of your e-mail before the `@`, plus the profile folder when it is
   not the standard `.claude`. With several profiles open in different windows, this is how
   you tell whose budget you are spending.
-- **🆕 v1.3.0 /statusline-update**, at the end of the line, when a newer release is out.
-  Run `/statusline-update` in Claude Code to install it (see [Updating](#updating)).
+- **🆕 v1.3.0**, at the end of the line, when a newer release is out. Claude Code adds the
+  `/statusline-update` command (see [Updating](#updating)).
 
 ### Narrow terminals
 
@@ -138,13 +141,14 @@ Running it again is safe: it notices that everything is in place and changes not
 
 | Parameter | Effect |
 | --- | --- |
-| `-ConfigDir <folder>` | Configure this profile only, e.g. `"$HOME\.claude-work"` |
+| `-Provider Claude\|Codex\|Copilot\|Antigravity` | Choose the CLI to configure. Defaults to Claude. |
+| `-ConfigDir <folder>` | Use this configuration directory, e.g. `"$HOME\.claude-work"` |
 | `-ScriptDir <folder>` | Install the script somewhere other than `~\.claude` |
 | `-Force` | Replace an installed script even if it is newer or was edited |
-| `-NonInteractive` | Never prompt: configure the default profile and keep a newer script |
+| `-NonInteractive` | Never prompt. Configure the default Claude profile and keep a newer script. |
 
 Exit code `0` means success, `1` a missing prerequisite or a failed test run, and `2` a
-profile whose `settings.json` could not be updated.
+configuration that could not be updated.
 
 ### macOS and Linux
 
@@ -157,10 +161,33 @@ sh install.sh
 
 It takes the same parameters, e.g. `sh install.sh -ConfigDir ~/.claude-work`.
 
+### Codex, Copilot and Antigravity
+
+Pass `-Provider Codex`, `-Provider Copilot` or `-Provider Antigravity` to `install.bat` or
+`install.sh`. Run the installer once per CLI. They can all point to the same `statusline.mjs`
+in `~/.claude` or a shared directory chosen with `-ScriptDir`.
+
+| CLI | Default configuration | Activation |
+| --- | --- | --- |
+| Codex CLI 0.171.0+ | `$CODEX_HOME/config.toml` or `~/.codex/config.toml` | Enable **Custom status line** in `/experimental`, restart Codex, then use `/statusline` → **Choose a status line provider** → **Agent Statusline**. |
+| GitHub Copilot CLI | `$COPILOT_HOME/settings.json` or `~/.copilot/settings.json` | Restart Copilot CLI. If you previously hid the `custom` item, enable it in `/statusline`. |
+| Antigravity CLI | `~/.gemini/antigravity-cli/settings.json` | Restart `agy`. If you previously disabled the status line, run `/statusline enable`. |
+
+For a manual setup, download the same script as shown below. In Copilot and Antigravity,
+set `statusLine.type` to `command` and use `node "/absolute/path/statusline.mjs" --provider copilot`
+or `node "/absolute/path/statusline.mjs" --provider antigravity` as `statusLine.command`.
+In Codex, register it on the host running the connected app server and then select it in
+the TUI.
+
+```sh
+codex mcp add agents-statusline -- node "/absolute/path/statusline.mjs" --codex-mcp
+```
+
+[Codex provider guide](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/skills/src/assets/samples/create-statusline/SKILL.md) · [Copilot CLI settings](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) · [Antigravity CLI status line](https://antigravity.google/docs/cli/statusline/)
+
 ### Manual install
 
-The status line itself is plain Node.js and works everywhere Claude Code does; without
-PowerShell, install it by hand:
+To set up Claude Code by hand, download the script into your Claude profile.
 
 ```sh
 mkdir -p ~/.claude
@@ -210,12 +237,18 @@ one.
 [Orca](https://github.com/stablyai/orca) reads the 5-hour and 7-day windows from the status
 line to show your usage, and installs a status line of its own that prints nothing in the
 terminal. It steps aside when you already have one, so this one takes its place without a
-conflict: inside an Orca terminal it detects the pane Orca started and passes the two
-windows on, at most every 15 seconds, from a background process that never delays the line.
+conflict. Inside an Orca terminal it passes the usage windows, session ID and active model
+ID to Orca from a background process. Reports are spaced by 15 seconds per pane, with an
+exception for the first usage report after a model-only update.
 Outside Orca nothing changes. Nothing needs configuring; the line looks the same.
 
 To switch an existing install from Orca's status line to this one, run the installer again,
 or point `statusLine.command` in `settings.json` back at `statusline.mjs`.
+
+For Codex, Copilot and Antigravity, configure the footer in the CLI you launch in the
+Orca terminal. Orca's own account usage and lifecycle integrations run alongside it.
+The custom footer for Codex is a Codex CLI feature. Orca's structured Codex pane uses
+its own interface.
 
 ## Requirements
 
@@ -226,7 +259,7 @@ or point `statusLine.command` in `settings.json` back at `statusline.mjs`.
 
 ## Updating
 
-When a new release is out, the line ends with `🆕 v1.3.0 /statusline-update`. Type
+When a new release is out, the line shows the version. In Claude Code, type
 **`/statusline-update`** in Claude Code: the script downloads the release and checks it
 against the release's `SHA256SUMS.txt` and its own version line. It then runs the new
 version once on sample data, keeps the old one as `statusline.mjs.bak-<version>`, and
@@ -238,6 +271,8 @@ The same works from any terminal:
 ```sh
 node ~/.claude/statusline.mjs --update
 ```
+
+Restart Codex after updating so it reloads the MCP server process.
 
 The check for new releases runs at most **once a day**, in a background process, so the
 line never waits for the network. To turn it off, set `STATUSLINE_NO_UPDATE_CHECK=1`, for
@@ -266,13 +301,11 @@ and model rather than disappearing. Please report the message.
 
 ## Privacy
 
-The status line reads the input Claude Code sends, the `oauthAccount.emailAddress` field
-of `.claude.json`, the `advisorModel` setting and the output of `git status`. Its only network request is the daily
-check for a new release, which asks the GitHub API for the latest release of this project
-and sends nothing about you or your sessions; it can be turned off. Inside
-[Orca](#orca) it also passes the two usage windows to Orca, on this computer only. It writes
-only the result of that check, next to the script, a timestamp per Orca pane in your temp
-folder, and a copy of its input if you enable debug mode. [SECURITY.md](SECURITY.md) has the details.
+The status line reads the client-supplied session state and `git status`. For Claude Code
+it also reads the account name and advisor setting from the active profile. The daily
+GitHub release check sends no session data. Inside [Orca](#orca), Claude Code's two usage
+windows, session ID and model ID are sent to the local Orca process. See
+[SECURITY.md](SECURITY.md) for details.
 
 ## Contributing
 

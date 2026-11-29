@@ -128,8 +128,10 @@ jobs:
         run: |
           $tag = '${{ steps.version.outputs.tag }}'
           $notes = "See the [changelog](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for what changed in this version.`n`n" +
+                   "**Already using Agent Statusline in Claude Code?** Run ``/statusline-update`` to upgrade.`n`n" +
                    "**Windows:** unzip, then double-click ``install.bat``.`n" +
                    "**macOS / Linux:** unzip, then run ``sh install.sh`` (needs PowerShell 7), or download ``statusline.mjs`` and follow the [manual install](https://github.com/${{ github.repository }}#manual-install).`n`n" +
+                   "For another CLI, follow the [provider setup](https://github.com/${{ github.repository }}#codex-copilot-and-antigravity).`n`n" +
                    "Verify your download against ``SHA256SUMS.txt``:`n`n" +
                    '```powershell' + "`n" +
                    "Get-FileHash .\statusline-for-claude-code-$tag.zip -Algorithm SHA256`n" +

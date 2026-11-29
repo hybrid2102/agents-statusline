@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// version: 1.4.0
+// version: 2.0.0
 //
-// A status line for Claude Code that answers five questions at a glance:
+// A status line for coding agents that answers five questions at a glance:
 //
 //   whose budget        👤 account                    -> shown first, kept longest
 //   where am I          📁 project   🌿 branch        -> am I working in the right place?
@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const RESET = '\x1b[0m';
@@ -29,6 +30,15 @@ const YELLOW = '\x1b[33m';
 const RED = '\x1b[31m';
 const dim = s => `${DIM}${s}${RESET}`;
 const paint = (color, s) => (color ? `${color}${s}${RESET}` : s);
+function lineText(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/[\ud800-\udfff]/gu, '\ufffd')
+    .trim();
+  // Codex rejects isolated surrogates in the resource JSON. Count whole code points.
+  return clean.match(/^.{0,512}/u)[0];
+}
 
 // ---- formatting ---------------------------------------------------------------------------
 
@@ -168,14 +178,14 @@ export function parseGitStatus(out) {
 
 // --no-optional-locks: without it git status takes index.lock, which can make a git
 // command started at the same moment (by you or by Claude) fail.
-export function gitInfo(dir) {
+export function gitInfo(dir, timeout = 1500) {
   let out;
   try {
     out = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain', '--branch'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       cwd: dir,
-      timeout: 1500,
+      timeout,
       windowsHide: true,
     });
   } catch {
@@ -194,14 +204,14 @@ export function gitInfo(dir) {
 function segProject(data) {
   const dir = data.workspace?.current_dir || data.cwd || '';
   const projectDir = data.workspace?.project_dir || dir;
-  const base = data.workspace?.repo?.name || path.basename(projectDir) || projectDir || '?'; // a drive root has no basename
+  const base = lineText(data.workspace?.repo?.name || path.basename(projectDir) || projectDir) || '?';
   const rel = path.relative(projectDir, dir);
   let where = base;
   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
     const parts = rel.split(/[\\/]/);
-    where += '/' + (parts.length > 2 ? `${parts[0]}/…/${parts.at(-1)}` : parts.join('/'));
+    where += '/' + lineText(parts.length > 2 ? `${parts[0]}/…/${parts.at(-1)}` : parts.join('/'));
   } else if (rel) {
-    where = path.basename(dir); // outside the project
+    where = lineText(path.basename(dir)); // outside the project
   }
   const extra = data.workspace?.added_dirs?.length;
   return {
@@ -212,6 +222,8 @@ function segProject(data) {
 
 function segBranch(g, worktree) {
   if (!g) return;
+  const branch = lineText(g.branch);
+  worktree = lineText(worktree);
   // in a worktree the same repository is open in several folders: the name says which
   const name = (branch, wt) => `🌿 ${branch}${worktree ? ` 🌳 ${wt}` : ''}`;
   // Pending changes and ahead/behind are the normal state of work, so they stay grey.
@@ -221,27 +233,27 @@ function segBranch(g, worktree) {
   const state = [g.changes && `*${g.changes}`, sync].filter(Boolean).join(' ');
   const alarmAll = alarm.length ? ' ' + paint(RED, alarm.join(' ')) : '';
   const alarmFirst = alarm.length ? ' ' + paint(RED, alarm[0]) : '';
-  const full = name(g.branch, worktree);
+  const full = name(branch, worktree);
   return {
     prio: 85,
     forms: [
       `${full}${state ? ' ' + dim(state) : ''}${alarmAll}`,
       `${full}${alarmAll}`,
       `${full}${alarmFirst}`,
-      name(truncate(g.branch, 18, true), truncate(worktree || '', 10, true)) + alarmFirst,
-      name(truncate(g.branch, 10, true), truncate(worktree || '', 6, true)) + alarmFirst,
+      name(truncate(branch, 18, true), truncate(worktree, 10, true)) + alarmFirst,
+      name(truncate(branch, 10, true), truncate(worktree, 6, true)) + alarmFirst,
     ],
   };
 }
 
 function segEngine(data, advisor) {
-  const model = data.model?.display_name || data.model?.id || '?';
+  const model = lineText(data.model?.display_name || data.model?.id) || '?';
   const extras = [
     data.effort?.level,
     advisor && `advisor ${advisor}`,
     data.thinking?.enabled === false && 'no-think',
     data.output_style?.name && data.output_style.name !== 'default' && data.output_style.name,
-  ].filter(Boolean);
+  ].map(lineText).filter(Boolean);
   // fast mode costs more: the only engine setting that earns a colour
   const fast = data.fast_mode ? ' ' + paint(YELLOW, '⚡') : '';
   const withExtras = list => `🤖 ${model}${fast}${list.length ? dim(' · ' + list.join(' · ')) : ''}`;
@@ -261,17 +273,17 @@ function segEngine(data, advisor) {
 function segContext(data) {
   const cw = data.context_window || {};
   const pct = cw.used_percentage;
-  if (pct == null) return;
+  if (!Number.isFinite(pct) && !Number.isFinite(cw.used_tokens)) return;
   const u = cw.current_usage;
-  const tokens = u
+  const tokens = Number.isFinite(cw.used_tokens) ? cw.used_tokens : (u
     ? (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0)
-    : null;
+    : null);
   // Past 200k tokens every message is heavy (and long-context pricing applies); past 70%
   // auto-compact is getting close. Those are the moments to consider /compact or /clear.
   // With a 1M window the percentage alone would stay green long after the first point.
   const color = pct >= 90 ? RED : pct >= 70 || tokens >= 200000 ? YELLOW : '';
-  const pctText = `${Math.floor(pct)}%`;
-  const size = tokens != null ? `${paint(color, formatTokens(tokens))} ${dim(pctText)}` : paint(color, pctText);
+  const pctText = Number.isFinite(pct) ? `${Math.floor(pct)}%` : '';
+  const size = tokens != null ? paint(color, formatTokens(tokens)) + (pctText ? ` ${dim(pctText)}` : '') : paint(color, pctText);
 
   // A cold cache means the next message resends the whole context at full price. Worth
   // knowing only when the context is big: that is when /clear beats carrying on.
@@ -282,12 +294,24 @@ function segContext(data) {
     forms: [
       `🧠 ${size}${cold ? ' ' + paint(YELLOW, `❄ ${formatTokens(pc.recache_tokens_if_cold)}`) : ''}`,
       `🧠 ${size}${cold ? ' ' + paint(YELLOW, '❄') : ''}`,
-      `🧠 ${paint(color, pctText)}${cold ? ' ' + paint(YELLOW, '❄') : ''}`,
+      `🧠 ${pctText ? paint(color, pctText) : size}${cold ? ' ' + paint(YELLOW, '❄') : ''}`,
     ],
   };
 }
 
-const WINDOW_MS = { '5h': 5 * 3600e3, '7d': 7 * 24 * 3600e3 };
+const FIVE_HOURS = 5 * 3600e3;
+const WEEK = 7 * 24 * 3600e3;
+
+function claudeWindows(rateLimits) {
+  return [
+    { label: '5h', duration: FIVE_HOURS, used: rateLimits?.five_hour?.used_percentage, reset: rateLimits?.five_hour?.resets_at },
+    { label: '7d', duration: WEEK, used: rateLimits?.seven_day?.used_percentage, reset: rateLimits?.seven_day?.resets_at },
+  ];
+}
+
+export function assessWindows(rateLimits, now = Date.now()) {
+  return assessUsage(claudeWindows(rateLimits), now);
+}
 
 // On a subscription the real budget is the rate-limit windows. For each one, estimate where
 // usage will be at reset if the current pace holds: the window started at resets_at minus
@@ -295,36 +319,33 @@ const WINDOW_MS = { '5h': 5 * 3600e3, '7d': 7 * 24 * 3600e3 };
 //   risk < 70   green   you can push harder
 //   risk < 100  yellow  keep going like this
 //   risk >= 100 red     slow down: at this pace the budget runs out before the reset
-export function assessWindows(rateLimits, now = Date.now()) {
-  return [
-    ['5h', rateLimits?.five_hour],
-    ['7d', rateLimits?.seven_day],
-  ]
-    .filter(([, w]) => w?.used_percentage != null)
-    .map(([label, w]) => {
-      const end = toMs(w.resets_at);
+function assessUsage(windows, now) {
+  return windows
+    .filter(w => Number.isFinite(w.used) && w.used >= 0)
+    .map(w => {
+      const end = toMs(w.reset);
       // an expired window is empty: the next message opens a new one
       const expired = Number.isFinite(end) && end <= now;
-      const used = expired ? 0 : w.used_percentage;
+      const used = expired ? 0 : w.used;
       let projection = null;
-      if (Number.isFinite(end) && !expired) {
-        const elapsed = (now - (end - WINDOW_MS[label])) / WINDOW_MS[label];
+      if (w.duration > 0 && Number.isFinite(end) && !expired) {
+        const elapsed = (now - (end - w.duration)) / w.duration;
         // in the first 10% of a window the projection swings too much to mean anything
         if (elapsed >= 0.1 && elapsed < 1) projection = used / elapsed;
       }
       // without a projection, judge on current usage with a more cautious threshold
       const risk = projection ?? used * 1.25;
       const light = risk >= 100 ? 'red' : risk >= 70 ? 'yellow' : 'green';
-      return { label, used, projection, risk, light, resetsInMs: Number.isFinite(end) && !expired ? end - now : null };
+      return { label: w.label, used, projection, risk, light, resetsInMs: Number.isFinite(end) && !expired ? end - now : null };
     });
 }
 
 function segBudget(data, now) {
-  const windows = assessWindows(data.rate_limits, now);
+  const windows = assessUsage(data.usageWindows, now);
   if (!windows.length) {
-    // pay-as-you-go accounts have no windows: the budget is dollars
+    if (data.sessionSpend) return { prio: 98, forms: [`💰 ${data.sessionSpend}`] };
     const cost = data.cost?.total_cost_usd;
-    return cost != null ? { prio: 98, forms: [`💰 $${cost.toFixed(2)}`] } : undefined;
+    return Number.isFinite(cost) ? { prio: 98, forms: [`💰 ${data.cost.estimated ? '~' : ''}$${cost.toFixed(2)}`] } : undefined;
   }
   const COLOR = { green: '', yellow: YELLOW, red: RED };
   const LIGHT = { green: '🟢', yellow: '🟡', red: '🔴' };
@@ -346,9 +367,9 @@ function segBudget(data, now) {
 // Whose budget is being spent, shown first. With several profiles open in different windows
 // this is the only way to tell them apart; the part before the @ is enough.
 function segAccount(profile, email) {
-  const name = path.basename(profile);
-  const standard = name === '.claude';
-  const id = [email.split('@')[0], standard ? '' : name].filter(Boolean).join(' · ');
+  const name = lineText(path.basename(profile));
+  const standard = !name || name === '.claude';
+  const id = [lineText(email).split('@')[0], standard ? '' : name].filter(Boolean).join(' · ');
   if (!id) return;
   // in a profile name only what follows ".claude" tells it from the others
   const short = standard ? id : name;
@@ -357,15 +378,18 @@ function segAccount(profile, email) {
 }
 
 function segSession(name) {
+  name = lineText(name);
   if (!name) return;
   return { prio: 60, forms: [`🔖 ${name}`, `🔖 ${truncate(name, 14)}`, `🔖 ${truncate(name, 9)}`] };
 }
 
 // A newer release, with the command that installs it. The most dispensable segment: it
 // shortens first and goes before anything else does.
-function segUpdate(latest) {
+function segUpdate(latest, claude) {
   if (!latest) return;
-  return { prio: 30, forms: [`🆕 ${dim(`v${latest} /statusline-update`)}`, `🆕 ${dim(`v${latest}`)}`, '🆕'] };
+  const version = `🆕 ${dim(`v${latest}`)}`;
+  const forms = claude ? [`🆕 ${dim(`v${latest} /statusline-update`)}`, version, '🆕'] : [version, '🆕'];
+  return { prio: 30, forms };
 }
 
 // ---- updates ------------------------------------------------------------------------------
@@ -585,33 +609,120 @@ export function fit(segs, maxWidth) {
   return result();
 }
 
-// env lets tests replace the clock, the terminal width and the sources that touch the
-// machine (git, the account file, the advisor setting and the update check).
-export function render(data, env = {}) {
+// ---- provider inputs ----------------------------------------------------------------------
+
+function copilotInput(data) {
+  const cw = data.context_window;
+  const pct = cw?.current_context_used_percentage ?? cw?.used_percentage;
+  const tokens = cw?.current_context_tokens;
+  const nanoCredits = data.ai_used?.total_nano_aiu;
+  const credits = Number.isFinite(nanoCredits) ? nanoCredits / 1e9 : NaN;
+  const requests = data.cost?.total_premium_requests;
+  const sessionSpend = Number.isFinite(credits) && credits > 0 ? `${credits < 0.01 ? '<0.01' : Math.round(credits * 100) / 100} AIC`
+    : !Number.isFinite(credits) && Number.isFinite(requests) && requests > 0 ? `${formatTokens(requests)} req` : '';
+  return {
+    cwd: data.cwd,
+    model: data.model,
+    session_name: data.session_name,
+    email: data.username,
+    context_window: (Number.isFinite(pct) || tokens > 0) && {
+      used_percentage: pct,
+      used_tokens: tokens,
+      current_usage: cw.current_usage,
+    },
+    sessionSpend,
+    usageWindows: [],
+  };
+}
+
+function antigravityInput(data, now) {
+  const windows = Object.entries(data.quota ?? {}).flatMap(([id, bucket]) => {
+    const remaining = bucket?.remaining_fraction;
+    if (bucket?.disabled || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) return [];
+    const weekly = id.endsWith('-weekly');
+    const label = lineText(weekly ? `${id.slice(0, -7)} 7d` : id);
+    if (!label) return [];
+    const seconds = bucket.reset_in_seconds;
+    const reset = bucket.reset_time ?? (seconds > 0 ? (now + seconds * 1000) / 1000 : undefined);
+    return [{ label: truncate(label, 22), used: 100 * (1 - remaining), reset, duration: weekly ? WEEK : null }];
+  });
+  const effort = lineText(data.model?.effort);
+  const displayName = lineText(data.model?.display_name || data.model?.id);
+  return {
+    cwd: data.cwd,
+    workspace: data.workspace,
+    model: data.model,
+    effort: effort && !displayName.toLowerCase().endsWith(`(${effort.toLowerCase()})`) ? { level: effort } : undefined,
+    session_name: data.conversation_title,
+    email: data.email,
+    context_window: data.context_window,
+    cost: { total_cost_usd: data.cost?.total_usd, estimated: true },
+    usageWindows: windows,
+    columns: data.terminal_width,
+  };
+}
+
+function codexInput(state) {
+  const thread = state.thread;
+  const context = thread?.usage?.context;
+  const limits = state.account?.rate_limits;
+  // Codex can also report model-specific limits. Keep the main Codex allowance independent.
+  const main = Array.isArray(limits) ? limits.find(limit => limit?.limit_id === 'codex') : undefined;
+  const windows = [main?.primary_limit, main?.secondary_limit].filter(Boolean).map((limit, index) => {
+    const minutes = limit.window_minutes;
+    const duration = Number.isFinite(minutes) && minutes > 0 ? minutes * 60e3 : null;
+    const label = duration === FIVE_HOURS ? '5h' : duration === WEEK ? '7d'
+      : duration ? formatDuration(duration) : `limit ${index + 1}`;
+    return { label, used: limit.used_percent, reset: limit.resets_at, duration };
+  });
+  return {
+    cwd: thread?.workspace?.cwd,
+    model: thread?.model,
+    effort: { level: thread?.model?.reasoning_level },
+    fast_mode: thread?.model?.service_tier === 'fast',
+    profile: lineText(state.config?.profile),
+    session_name: thread?.name,
+    context_window: context,
+    cost: { total_cost_usd: thread?.usage?.cost?.total_cost_usd, estimated: true },
+    usageWindows: windows,
+  };
+}
+
+// env lets tests replace the clock, width and sources that touch the machine.
+function renderParts(input, env, provider) {
   const {
     now = Date.now(),
-    columns = Number(process.env.COLUMNS) || 0,
     git = gitInfo,
     account = accountEmail,
     advisor = advisorModel,
     update = updateAvailable,
   } = env;
-  const profile = profileDir(data);
+  const claude = provider === 'claude';
+  const data = claude ? { ...input, usageWindows: claudeWindows(input.rate_limits) }
+    : provider === 'copilot' ? copilotInput(input)
+    : provider === 'antigravity' ? antigravityInput(input, now)
+    : codexInput(input);
+  const profile = claude ? profileDir(data) : data.profile || '';
   const dir = data.workspace?.current_dir || data.cwd || '';
+  const columns = env.columns ?? (Number.isInteger(data.columns) && data.columns > 0 ? data.columns : Number(process.env.COLUMNS) || 0);
 
   const segs = [
-    segAccount(profile, account(profile)),
+    segAccount(profile, claude ? account(profile) : data.email),
     segSession(data.session_name),
-    segProject(data),
+    (dir || claude) && segProject(data),
     segBranch(dir ? git(dir) : null, data.worktree?.name),
-    segEngine(data, advisor(profile, dir)),
+    (data.model?.display_name || data.model?.id || claude) && segEngine(data, claude ? advisor(profile, dir) : ''),
     segContext(data),
     segBudget(data, now),
-    segUpdate(update(now)),
+    segUpdate(update(now), claude),
   ].filter(Boolean);
 
-  // 6 columns of margin for the padding Claude Code puts around the status line
-  return fit(segs, columns - 6).join(GAP);
+  // Claude Code puts padding around the status line. Other clients supply their own row.
+  return fit(segs, columns > 0 ? Math.max(1, columns - (claude ? 6 : 0)) : 0);
+}
+
+export function render(data, env = {}, provider = 'claude') {
+  return renderParts(data, env, provider).join(GAP);
 }
 
 // ---- Orca ---------------------------------------------------------------------------------
@@ -619,7 +730,8 @@ export function render(data, env = {}) {
 // Orca (https://github.com/stablyai/orca) reads the 5h and 7d windows from the status line
 // input instead of polling the usage endpoint. It only installs its own status line when the
 // slot is empty, so with this one in place it would go blind: the windows are passed on to
-// it, the way its own script does. Only rate_limits is sent, the one field Orca reads.
+// it, the way its own script does. Orca also uses the session ID to attribute a reading
+// and the model ID to follow model switches after SessionStart.
 // https://github.com/stablyai/orca/blob/main/src/main/claude/hooks/statusline-script.ts
 const ORCA_PATH = '/statusline/claude';
 // renders arrive several times a second; Orca's own script posts at most every 15 seconds
@@ -630,20 +742,24 @@ const ORCA_EVERY_MS = 15e3;
 export function orcaPane(data, env = process.env) {
   if (!env.ORCA_PANE_KEY || env.CLAUDE_JOB_DIR) return null;
   const rl = data.rate_limits;
-  return rl && typeof rl === 'object' && (rl.five_hour || rl.seven_day) ? env.ORCA_PANE_KEY : null;
+  const hasWindows = rl && typeof rl === 'object' && (rl.five_hour || rl.seven_day);
+  const hasModel = lineText(data.session_id) && lineText(data.model?.id);
+  return hasWindows || hasModel ? env.ORCA_PANE_KEY : null;
 }
 
-// Whether this render should post, keeping one timestamp per pane in the temp folder. The
-// timestamp is written before the post starts, so that the next renders do not start one too.
-export function orcaDue(pane, now, dir = os.tmpdir()) {
+// A model-only report must not delay the first reading with usage windows. A bare
+// timestamp also represents a usage report, so stamps written by older versions still work.
+export function orcaDue(pane, now, dir = os.tmpdir(), kind = 'usage') {
   const id = crypto.createHash('sha256').update(pane).digest('hex').slice(0, 16);
   const stamp = path.join(dir, `claude-statusline-orca-${id}`);
   try {
-    const last = Number(fs.readFileSync(stamp, 'utf8'));
-    if (last <= now && now - last < ORCA_EVERY_MS) return false;
+    const [timestamp, lastKind] = fs.readFileSync(stamp, 'utf8').split(' ');
+    const last = Number(timestamp);
+    const usageAfterModel = kind === 'usage' && lastKind === 'model';
+    if (last <= now && now - last < ORCA_EVERY_MS && !usageAfterModel) return false;
   } catch {}
   try {
-    fs.writeFileSync(stamp, String(now));
+    fs.writeFileSync(stamp, kind === 'usage' ? String(now) : `${now} model`);
   } catch {}
   return true;
 }
@@ -669,7 +785,7 @@ export function orcaEndpoint(env = process.env) {
 
 // The post itself, run by a detached `--orca-forward` so the render never waits for it.
 // Every failure is silent: Orca being closed must not show up on the status line.
-export async function forwardToOrca(rateLimits, { env = process.env, post = fetch } = {}) {
+export async function forwardToOrca(rateLimits, { env = process.env, post = fetch, sessionId, modelId } = {}) {
   const ep = orcaEndpoint(env);
   if (!env.ORCA_PANE_KEY || !/^\d+$/.test(ep.ORCA_AGENT_HOOK_PORT || '') || !ep.ORCA_AGENT_HOOK_TOKEN) return false;
   const body = new URLSearchParams({
@@ -677,7 +793,7 @@ export async function forwardToOrca(rateLimits, { env = process.env, post = fetc
     configDir: env.CLAUDE_CONFIG_DIR || '',
     env: ep.ORCA_AGENT_HOOK_ENV || '',
     version: ep.ORCA_AGENT_HOOK_VERSION || '',
-    payload: JSON.stringify({ rate_limits: rateLimits }),
+    payload: JSON.stringify({ rate_limits: rateLimits, session_id: sessionId, model: modelId ? { id: modelId } : undefined }),
   });
   try {
     const res = await post(`http://127.0.0.1:${ep.ORCA_AGENT_HOOK_PORT}${ORCA_PATH}`, {
@@ -692,12 +808,113 @@ export async function forwardToOrca(rateLimits, { env = process.env, post = fetc
   }
 }
 
-function startOrcaForward(rateLimits) {
-  spawn(process.execPath, [SELF, '--orca-forward', JSON.stringify(rateLimits)], {
+function startOrcaForward(data, pane) {
+  const windows = {};
+  for (const name of ['five_hour', 'seven_day']) {
+    const window = data.rate_limits?.[name];
+    if (!window || typeof window !== 'object') continue;
+    const { used_percentage, utilization, resets_at } = window;
+    if (!Number.isFinite(used_percentage) && !Number.isFinite(utilization)) continue;
+    windows[name] = {
+      used_percentage: Number.isFinite(used_percentage) ? used_percentage : undefined,
+      utilization: Number.isFinite(utilization) ? utilization : undefined,
+      resets_at: typeof resets_at === 'string' || Number.isFinite(resets_at) ? resets_at : undefined,
+    };
+  }
+  const sessionId = lineText(data.session_id) || undefined;
+  const modelId = sessionId ? lineText(data.model?.id) || undefined : undefined;
+  const hasWindows = Object.keys(windows).length > 0;
+  if ((!hasWindows && !modelId) || !orcaDue(pane, Date.now(), os.tmpdir(), hasWindows ? 'usage' : 'model')) return;
+  const report = { rateLimits: hasWindows ? windows : undefined, sessionId, modelId };
+  spawn(process.execPath, [SELF, '--orca-forward', JSON.stringify(report)], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
   }).unref();
+}
+
+// ---- Codex MCP transport ------------------------------------------------------------------
+
+const CODEX_URI = 'ui://agents-statusline/footer';
+const CODEX_STATE = 'com.openai/codex-statusline-state';
+const CODEX_TOOL = {
+  name: 'statusline',
+  title: 'Agent Statusline',
+  description: 'Provides the custom Agent Statusline footer for Codex CLI.',
+  inputSchema: { type: 'object', properties: {} },
+  _meta: { 'openai/ui': { entrypoints: [{ type: 'statusline', resourceUri: CODEX_URI }] } },
+};
+
+function codexTree(state) {
+  // A resource read has a one-second deadline and is repeated every second. Leave time
+  // for the rest of the render even when Git is slow, and retry on the next read.
+  const parts = renderParts(state, { git: dir => gitInfo(dir, 400) }, 'codex');
+  if (!parts.length) return null;
+  const colors = { 31: 'red', 33: 'yellow' };
+  const children = parts.map(part => {
+    const spans = part.split(/\x1b\[(\d+)m/g);
+    const text = [];
+    for (let i = 0; i < spans.length; i += 2) {
+      if (!spans[i]) continue;
+      const color = colors[spans[i - 1]];
+      text.push(color ? { type: 'text', props: { color }, children: [spans[i]] } : spans[i]);
+    }
+    return { type: 'text', children: text };
+  });
+  // The resource does not receive the footer width. Let Codex lay out the segments.
+  return { type: 'row', props: { gap: GAP.length, wrap: 'wrap' }, children };
+}
+
+function startCodexMcp() {
+  const version = parseVersion(fs.readFileSync(SELF, 'utf8'));
+  const resource = { uri: CODEX_URI, name: 'Agent Statusline footer', mimeType: 'application/json' };
+  const handlers = new Map([
+    ['initialize', () => ({
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: 'agents-statusline', version },
+    })],
+    ['ping', () => ({})],
+    ['tools/list', () => ({ tools: [CODEX_TOOL] })],
+    ['tools/call', params => params?.name === CODEX_TOOL.name && {
+      content: [{ type: 'text', text: 'Select Agent Statusline in the Codex /statusline picker.' }],
+    }],
+    ['resources/list', () => ({ resources: [resource] })],
+    ['resources/templates/list', () => ({ resourceTemplates: [] })],
+    ['resources/read', params => params?.uri === CODEX_URI && {
+      contents: [{ uri: CODEX_URI, mimeType: resource.mimeType, text: JSON.stringify(codexTree(params._meta?.[CODEX_STATE] ?? {})) }],
+    }],
+  ]);
+
+  createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
+    if (!line.trim()) return;
+    const reply = { jsonrpc: '2.0', id: null };
+    let request;
+    try { request = JSON.parse(line); } catch {
+      reply.error = { code: -32700, message: 'Parse error' };
+    }
+    if (!reply.error) {
+      if (request?.jsonrpc !== '2.0' || typeof request.method !== 'string') {
+        reply.error = { code: -32600, message: 'Invalid request' };
+      } else if (!Object.hasOwn(request, 'id')) {
+        return;
+      } else {
+        reply.id = request.id;
+        const handle = handlers.get(request.method);
+        if (!handle) reply.error = { code: -32601, message: 'Method not found' };
+        else {
+          try {
+            const result = handle(request.params);
+            if (result) reply.result = result;
+            else reply.error = { code: -32602, message: 'Invalid params' };
+          } catch {
+            reply.error = { code: -32603, message: 'Statusline failed' };
+          }
+        }
+      }
+    }
+    console.log(JSON.stringify(reply));
+  });
 }
 
 // ---- entry point --------------------------------------------------------------------------
@@ -725,12 +942,21 @@ if (flag === '--version') {
   checkForUpdate().catch(() => {});
 } else if (flag === '--orca-forward') {
   try {
-    forwardToOrca(JSON.parse(process.argv[3])).catch(() => {});
+    const { rateLimits, sessionId, modelId } = JSON.parse(process.argv[3]);
+    forwardToOrca(rateLimits, { sessionId, modelId }).catch(() => {});
   } catch {}
+} else if (flag === '--codex-mcp') {
+  startCodexMcp();
 } else if (main) {
+  const provider = flag === '--provider' ? process.argv[3] : 'claude';
+  if (!['claude', 'copilot', 'antigravity'].includes(provider) || (flag && flag !== '--provider')) {
+    console.error('Usage: node statusline.mjs [--provider claude|copilot|antigravity | --codex-mcp | --update | --version]');
+    process.exit(1);
+  }
   let input = '';
   // if stdin never closes, an empty status line beats a process left hanging
   setTimeout(() => process.exit(0), 3000).unref();
+  process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => (input += chunk));
   process.stdin.on('end', () => {
     let data;
@@ -740,23 +966,23 @@ if (flag === '--version') {
     } catch {
       return;
     }
-    // Debug: while <profile>/statusline.debug exists, keep a copy of the input, which is
-    // the quickest way to discover fields added by a new Claude Code release.
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    // The debug marker belongs to the active Claude profile.
     try {
-      if (fs.existsSync(path.join(profileDir(data), 'statusline.debug'))) {
+      if (provider === 'claude' && fs.existsSync(path.join(profileDir(data), 'statusline.debug'))) {
         fs.writeFileSync(path.join(os.tmpdir(), 'claude-statusline-input.json'), JSON.stringify(data, null, 2));
       }
     } catch {}
     try {
-      console.log(render(data));
+      const line = render(data, {}, provider);
+      if (line) console.log(line);
     } catch (err) {
-      // a bug must not make the status line vanish: show the bare minimum and the error
-      const dir = path.basename(data.workspace?.current_dir || data.cwd || '');
-      console.log(`📁 ${dir}${GAP}🤖 ${data.model?.display_name || '?'}${GAP}${dim(`⚠ statusline: ${err.message}`)}`);
+      const dir = path.basename(lineText(data.workspace?.current_dir || data.cwd));
+      console.log(`📁 ${dir}${GAP}🤖 ${lineText(data.model?.display_name) || '?'}${GAP}${dim(`⚠ statusline: ${lineText(err.message)}`)}`);
     }
     try {
-      const pane = orcaPane(data);
-      if (pane && orcaDue(pane, Date.now())) startOrcaForward(data.rate_limits);
+      const pane = provider === 'claude' && orcaPane(data);
+      if (pane) startOrcaForward(data, pane);
     } catch {}
   });
 }

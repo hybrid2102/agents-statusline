@@ -1,23 +1,22 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs or updates the Claude Code status line.
+    Installs or updates Agent Statusline for a selected CLI.
 
 .DESCRIPTION
     Copies statusline.mjs to a single shared location (by default ~/.claude) and points the
-    statusLine setting of one or more Claude Code profiles at it, so that with several
-    profiles there is still only one file to update.
+    selected CLI at it, so there is only one file to update. For Codex this registers a
+    global MCP server. The default is to configure Claude Code.
 
     It runs on Windows (Windows PowerShell 5.1 or PowerShell 7) and, with PowerShell 7, on
     macOS and Linux: install.bat and install.sh start it.
 
-    Only the statusLine key of settings.json is touched; every other setting, and any
-    other option inside statusLine such as padding, is preserved. A timestamped backup of
-    settings.json is written before any change.
+    For clients using settings.json, only the command and type inside statusLine are
+    changed. The installer backs up an existing configuration file before editing it.
 
 .PARAMETER ConfigDir
-    The Claude Code profile to configure, e.g. "$HOME\.claude-work". When omitted, every
-    profile found in the home directory (.claude, .claude-work, .claude2...) is offered.
+    The configuration directory for the selected CLI. Claude Code offers its profiles
+    when this is omitted. The other CLIs use their standard configuration directory.
 
 .PARAMETER ScriptDir
     Where statusline.mjs is installed. Defaults to "$HOME\.claude".
@@ -29,6 +28,9 @@
 .PARAMETER NonInteractive
     Never prompt. With several profiles only the default one is configured, and a newer
     installed script is kept unless -Force is given.
+
+.PARAMETER Provider
+    The CLI to configure: Claude, Copilot, Antigravity or Codex. Defaults to Claude.
 
 .EXAMPLE
     .\install.ps1
@@ -45,7 +47,9 @@ param(
     [string]$ConfigDir,
     [string]$ScriptDir = (Join-Path $HOME '.claude'),
     [switch]$Force,
-    [switch]$NonInteractive
+    [switch]$NonInteractive,
+    [ValidateSet('Claude', 'Copilot', 'Antigravity', 'Codex')]
+    [string]$Provider = 'Claude'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,9 +76,9 @@ function Read-YesNo([string]$Prompt, [bool]$Default) {
 # installer starts from a context with no stdin of its own, and the test run would then
 # report a failure that is not there. The text must stay ASCII: Windows PowerShell 5.1
 # offers no way to choose the encoding of a child's stdin.
-function Invoke-Node([string]$Stdin, [string[]]$Arguments = @()) {
+function Invoke-SetupProcess([string]$Stdin, [string[]]$Arguments = @(), [string]$Executable = (Get-Command node).Source) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName               = (Get-Command node).Source
+    $psi.FileName               = $Executable
     $psi.Arguments              = ($Arguments | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
     $psi.UseShellExecute        = $false
     $psi.RedirectStandardInput  = $true
@@ -82,6 +86,11 @@ function Invoke-Node([string]$Stdin, [string[]]$Arguments = @()) {
     $psi.RedirectStandardError  = $true
     $psi.StandardOutputEncoding = $utf8NoBom
     $psi.StandardErrorEncoding  = $utf8NoBom
+    # Sample usage belongs to the installer, never to the Orca pane that runs it.
+    $psi.EnvironmentVariables.Remove('ORCA_PANE_KEY')
+    $psi.EnvironmentVariables['STATUSLINE_NO_UPDATE_CHECK'] = '1'
+    # The sample checks the full footer even when the calling terminal is narrow.
+    $psi.EnvironmentVariables['COLUMNS'] = '0'
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.StandardInput.Write($Stdin)
     $proc.StandardInput.Close()
@@ -101,8 +110,59 @@ function Get-ScriptVersion([string]$Path) {
     return [version]'0.0'
 }
 
+function Register-CodexStatusline([string]$Directory, [string]$ScriptPath) {
+    $codex = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $codex) {
+        Write-Line '  Codex CLI was not found on PATH. Install Codex CLI 0.171.0 or later.' 'Red'
+        return $false
+    }
+
+    $previousHome = $env:CODEX_HOME
+    try {
+        $resolvedDirectory = (Resolve-Path -LiteralPath $Directory).Path
+        $env:CODEX_HOME = $resolvedDirectory
+        $list = Invoke-SetupProcess '' @('mcp', 'list', '--json') $codex.Source
+        if ($list.ExitCode -ne 0) {
+            Write-Line '    ERROR: codex mcp list could not read the MCP configuration.' 'Red'
+            return $false
+        }
+        $existing = ConvertFrom-Json $list.Out | Where-Object { $_.name -eq 'agents-statusline' }
+        if ($existing) {
+            $transport = $existing.transport
+            if ($transport.type -eq 'stdio' -and $transport.command -eq 'node' -and
+                $transport.args.Count -eq 2 -and $transport.args[0] -ceq $ScriptPath -and
+                $transport.args[1] -eq '--codex-mcp') {
+                Write-Line '    MCP server already registered' 'DarkGray'
+                if (-not $existing.enabled) { Write-Line '    The MCP server is disabled in Codex.' 'Yellow' }
+                return $true
+            }
+            Write-Line '    ERROR: an MCP server named agents-statusline already has a different configuration.' 'Red'
+            return $false
+        }
+
+        $configFile = Join-Path $resolvedDirectory 'config.toml'
+        if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+            $backup = "$configFile.bak-$((Get-Date).ToString('yyyyMMdd-HHmmss-fffffff'))"
+            [System.IO.File]::Copy($configFile, $backup)
+            Write-Line "    backup: $(Split-Path $backup -Leaf)" 'DarkGray'
+        }
+        $result = Invoke-SetupProcess '' @('mcp', 'add', 'agents-statusline', '--', 'node', $ScriptPath, '--codex-mcp') $codex.Source
+        if ($result.ExitCode -ne 0) {
+            Write-Line '    ERROR: codex mcp add could not register the MCP server.' 'Red'
+            return $false
+        }
+        Write-Line '    MCP server registered' 'Green'
+        return $true
+    } catch {
+        Write-Line '    ERROR: could not read or update the Codex configuration.' 'Red'
+        return $false
+    } finally {
+        $env:CODEX_HOME = $previousHome
+    }
+}
+
 Write-Line
-Write-Line '  Status line for Claude Code - setup' 'Cyan'
+Write-Line "  Agent Statusline - $Provider setup" 'Cyan'
 Write-Line '  -----------------------------------' 'Cyan'
 Write-Line
 
@@ -124,7 +184,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 # The script relies on syntax and Unicode regex classes older releases do not have. Better
 # to stop here than to leave an empty status line with no explanation.
-$nodeVersion = (Invoke-Node 'console.log(process.versions.node)' @('-')).Out
+$nodeVersion = (Invoke-SetupProcess 'console.log(process.versions.node)' @('-')).Out
 if ([int]($nodeVersion -split '\.')[0] -lt 18) {
     Write-Line "  ERROR: Node.js $nodeVersion is too old; version 18 or later is required." 'Red'
     Write-Line '  Update it from https://nodejs.org and run this installer again.' 'Red'
@@ -143,6 +203,12 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 $defaultProfile = Join-Path $HOME '.claude'
 if ($ConfigDir) {
     $targets = @($ConfigDir)
+} elseif ($Provider -eq 'Copilot') {
+    $targets = @(if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $HOME '.copilot' })
+} elseif ($Provider -eq 'Antigravity') {
+    $targets = @(Join-Path (Join-Path $HOME '.gemini') 'antigravity-cli')
+} elseif ($Provider -eq 'Codex') {
+    $targets = @(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' })
 } else {
     $profiles = @(
         Get-ChildItem -Path $HOME -Directory -Force -ErrorAction SilentlyContinue |
@@ -213,6 +279,61 @@ if ([System.IO.Path]::GetFullPath($source) -ieq [System.IO.Path]::GetFullPath($t
     }
 }
 
+# --- a test run with sample data ----------------------------------------------------
+
+Write-Line
+Write-Line "  Test run with $Provider sample data:" 'Cyan'
+
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+# Built with ConvertTo-Json: written by hand, Windows backslashes went unescaped and the
+# payload was not valid JSON.
+$payload = @{
+    model          = @{ display_name = 'Opus (sample)' }
+    effort         = @{ level = 'high' }
+    workspace      = @{ current_dir = $HOME; project_dir = $HOME }
+    context_window = @{
+        used_percentage     = 11
+        context_window_size = 1000000
+        current_usage       = @{ input_tokens = 0; cache_creation_input_tokens = 0; cache_read_input_tokens = 111000 }
+    }
+    rate_limits    = @{
+        five_hour = @{ used_percentage = 20; resets_at = $now + 150 * 60 }
+        seven_day = @{ used_percentage = 25; resets_at = $now + 84 * 3600 }
+    }
+} | ConvertTo-Json -Depth 10 -Compress
+# stdin must stay ASCII (see Invoke-SetupProcess): an accented home folder becomes a \uXXXX
+# escape, which JSON reads back as the same character
+$payload = [regex]::Replace($payload, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+
+$sampleArgs = @($target)
+$expected = 'Opus (sample)'
+switch ($Provider) {
+    'Copilot' {
+        $sampleArgs += @('--provider', 'copilot')
+        $payload = '{"model":{"display_name":"Copilot sample"},"username":"sample-copilot"}'
+        $expected = 'sample-copilot'
+    }
+    'Antigravity' {
+        $sampleArgs += @('--provider', 'antigravity')
+        $payload = '{"model":{"display_name":"Gemini sample"},"email":"sample-antigravity@example.com"}'
+        $expected = 'sample-antigravity'
+    }
+    'Codex' {
+        $sampleArgs += '--codex-mcp'
+        $payload = '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://agents-statusline/footer","_meta":{"com.openai/codex-statusline-state":{"thread":{"model":{"display_name":"Codex sample"}}}}}}'
+        $expected = 'Codex sample'
+    }
+}
+$sample = Invoke-SetupProcess $payload $sampleArgs
+if ($sample.ExitCode -ne 0 -or -not $sample.Out.Contains($expected)) {
+    Write-Line "  The installed script did not render the $Provider sample." 'Red'
+    if ($sample.Err) { Write-Line "  $($sample.Err)" 'Red' }
+    exit 1
+}
+if ($Provider -eq 'Codex') { Write-Line '  Codex MCP returned the sample footer.' }
+else { Write-Line "  $($sample.Out)" }
+Write-Line
+
 # --- the statusLine setting of each profile -----------------------------------------
 
 # settings.json is edited by node, not by PowerShell: ConvertFrom-Json in Windows
@@ -231,13 +352,18 @@ if (text.trim()) {
   try { settings = JSON.parse(text); } catch { console.log('invalid'); process.exit(0); }
 }
 if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) { console.log('invalid'); process.exit(0); }
-const current = settings.statusLine && typeof settings.statusLine === 'object' ? settings.statusLine : null;
+const current = settings.statusLine && typeof settings.statusLine === 'object' && !Array.isArray(settings.statusLine)
+  ? settings.statusLine : null;
 if (current && current.type === 'command' && current.command === command) { console.log('unchanged'); process.exit(0); }
 let backup = '';
 if (text) {
   const d = new Date(), p = n => String(n).padStart(2, '0');
-  backup = `${file}.bak-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-  fs.copyFileSync(file, backup);
+  const base = `${file}.bak-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  for (let suffix = 0; ; suffix++) {
+    backup = suffix ? `${base}-${suffix}` : base;
+    try { fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL); break; }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
 }
 settings.statusLine = { ...(current || {}), type: 'command', command };
 fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
@@ -246,7 +372,15 @@ console.log(current ? `replaced|${backup}|${current.command || ''}` : `added|${b
 
 # An absolute path with forward slashes works whichever shell Claude Code runs the command
 # with: "~" is expanded by bash, but not by cmd.exe nor by every PowerShell version.
-$command = 'node "' + ((Resolve-Path -LiteralPath $target).Path -replace '\\', '/') + '"'
+$scriptPath = (Resolve-Path -LiteralPath $target).Path -replace '\\', '/'
+$command = 'node "' + $scriptPath + '"'
+if ($Provider -in @('Copilot', 'Antigravity')) {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+        # Both CLIs run commands with sh on Unix. Protect shell metacharacters in the path.
+        $command = "node '" + $scriptPath.Replace("'", "'\''") + "'"
+    }
+    $command += ' --provider ' + $Provider.ToLowerInvariant()
+}
 
 # The /statusline-update command, as a skill in each profile. The !`...` line runs before
 # Claude sees the prompt, so the update itself involves no model decision: Claude only
@@ -275,7 +409,12 @@ foreach ($profileDir in $targets) {
         Write-Line '    folder created' 'DarkGray'
     }
 
-    $result = Invoke-Node $settingsEditor @('-', (Join-Path $profileDir 'settings.json'), $command)
+    if ($Provider -eq 'Codex') {
+        if (-not (Register-CodexStatusline $profileDir $scriptPath)) { $failures++ }
+        continue
+    }
+
+    $result = Invoke-SetupProcess $settingsEditor @('-', (Join-Path $profileDir 'settings.json'), $command)
     if ($result.ExitCode -ne 0) {
         Write-Line "    ERROR while editing settings.json: $($result.Err)" 'Red'
         $failures++
@@ -291,7 +430,7 @@ foreach ($profileDir in $targets) {
             Write-Line '    already configured, left untouched' 'DarkGray'
         }
         default {
-            if ($parts[0] -eq 'replaced') {
+            if ($parts[0] -eq 'replaced' -and $Provider -eq 'Claude') {
                 # Orca's own status line is a shell command of a few thousand characters
                 $previous = ($parts[2..($parts.Count - 1)] -join '|')
                 if ($previous.Length -gt 100) { $previous = $previous.Substring(0, 97) + '...' }
@@ -301,6 +440,8 @@ foreach ($profileDir in $targets) {
             Write-Line '    configured' 'Green'
         }
     }
+
+    if ($Provider -ne 'Claude') { continue }
 
     $skillDir = Join-Path (Join-Path $profileDir 'skills') 'statusline-update'
     $skillFile = Join-Path $skillDir 'SKILL.md'
@@ -315,47 +456,17 @@ foreach ($profileDir in $targets) {
     }
 }
 
-# --- a test run with sample data ----------------------------------------------------
-
-Write-Line
-Write-Line '  Test run with sample data (111k context, half-way through the budget windows):' 'Cyan'
-
-$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-# Built with ConvertTo-Json: written by hand, Windows backslashes went unescaped and the
-# payload was not valid JSON.
-$payload = @{
-    model          = @{ display_name = 'Opus (sample)' }
-    effort         = @{ level = 'high' }
-    workspace      = @{ current_dir = $HOME; project_dir = $HOME }
-    context_window = @{
-        used_percentage     = 11
-        context_window_size = 1000000
-        current_usage       = @{ input_tokens = 0; cache_creation_input_tokens = 0; cache_read_input_tokens = 111000 }
-    }
-    rate_limits    = @{
-        five_hour = @{ used_percentage = 20; resets_at = $now + 150 * 60 }
-        seven_day = @{ used_percentage = 25; resets_at = $now + 84 * 3600 }
-    }
-} | ConvertTo-Json -Depth 10 -Compress
-# stdin must stay ASCII (see Invoke-Node): an accented home folder becomes a \uXXXX
-# escape, which JSON reads back as the same character
-$payload = [regex]::Replace($payload, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
-
-$sample = Invoke-Node $payload @($target)
-if ([string]::IsNullOrWhiteSpace($sample.Out)) {
-    Write-Line '  The test run printed nothing. Check the Node.js installation.' 'Red'
-    if ($sample.Err) { Write-Line "  $($sample.Err)" 'Red' }
-    exit 1
-}
-Write-Line "  $($sample.Out)"
-Write-Line
-
 if ($failures -gt 0) {
     Write-Line "  Done, but $failures profile(s) could not be configured - see above." 'Yellow'
     Write-Line
     exit 2
 }
-Write-Line '  Done. Restart Claude Code to see it.' 'Green'
+if ($Provider -eq 'Codex') {
+    Write-Line '  Done. Enable Custom status line in /experimental, restart Codex CLI, then select Agent Statusline in /statusline.' 'Green'
+} else {
+    $client = if ($Provider -eq 'Claude') { 'Claude Code' } else { "$Provider CLI" }
+    Write-Line "  Done. Restart $client to see it." 'Green'
+}
 Write-Line
 # explicit, so that a caller using & sees 0 rather than whatever $LASTEXITCODE held before
 exit 0
