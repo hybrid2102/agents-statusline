@@ -370,7 +370,7 @@ function segUpdate(latest) {
 
 // ---- updates ------------------------------------------------------------------------------
 
-const REPO = 'hybrid2102/statusline-for-claude-code';
+const REPO = 'hybrid2102/agents-statusline';
 const SELF = fileURLToPath(import.meta.url);
 const CHECK_EVERY_MS = 24 * 3600e3;
 const NO_CHECK_ENV = 'STATUSLINE_NO_UPDATE_CHECK';
@@ -434,7 +434,7 @@ function startCheck(file) {
 
 async function download(get, url, what) {
   const res = await get(url, {
-    headers: { 'User-Agent': 'statusline-for-claude-code', Accept: 'application/vnd.github+json' },
+    headers: { 'User-Agent': 'agents-statusline', Accept: 'application/vnd.github+json' },
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`could not download ${what} (HTTP ${res.status})`);

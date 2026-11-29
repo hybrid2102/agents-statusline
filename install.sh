@@ -10,7 +10,7 @@ if ! command -v pwsh >/dev/null 2>&1; then
   echo "PowerShell 7 (pwsh) is not installed, and the installer needs it." >&2
   echo "Install it (https://learn.microsoft.com/powershell/scripting/install/installing-powershell)" >&2
   echo "or install the status line by hand:" >&2
-  echo "https://github.com/hybrid2102/statusline-for-claude-code#manual-install" >&2
+  echo "https://github.com/hybrid2102/agents-statusline#manual-install" >&2
   exit 1
 fi
 

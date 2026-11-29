@@ -68,7 +68,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Reporting a vulnerability
 
-Open a [security advisory](https://github.com/hybrid2102/statusline-for-claude-code/security/advisories/new),
+Open a [security advisory](https://github.com/hybrid2102/agents-statusline/security/advisories/new),
 or a regular issue if the matter is not sensitive.
 
 ## Supported versions

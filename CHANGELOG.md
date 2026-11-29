@@ -107,10 +107,10 @@ First public release.
 - **`claude-profile.bat`** to start Claude Code on an alternative profile, with a
   confirmation before a mistyped name creates an empty one.
 
-[Unreleased]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.4.0...HEAD
-[1.4.0]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.1.1...v1.2.0
-[1.1.1]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.1.0...v1.1.1
-[1.1.0]: https://github.com/hybrid2102/statusline-for-claude-code/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/hybrid2102/statusline-for-claude-code/releases/tag/v1.0.0
+[Unreleased]: https://github.com/hybrid2102/agents-statusline/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.1.1...v1.2.0
+[1.1.1]: https://github.com/hybrid2102/agents-statusline/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/hybrid2102/agents-statusline/releases/tag/v1.0.0

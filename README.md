@@ -1,7 +1,7 @@
-# Status line for Claude Code
+# Agent Statusline
 
-[![CI](https://github.com/hybrid2102/statusline-for-claude-code/actions/workflows/ci.yml/badge.svg)](https://github.com/hybrid2102/statusline-for-claude-code/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hybrid2102/statusline-for-claude-code)](https://github.com/hybrid2102/statusline-for-claude-code/releases/latest)
+[![CI](https://github.com/hybrid2102/agents-statusline/actions/workflows/ci.yml/badge.svg)](https://github.com/hybrid2102/agents-statusline/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hybrid2102/agents-statusline)](https://github.com/hybrid2102/agents-statusline/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Node.js 18+](https://img.shields.io/badge/node-%E2%89%A518-339933)
 
@@ -117,7 +117,7 @@ returns.
 ### Windows
 
 1. Download `statusline-for-claude-code-vX.Y.Z.zip` from the
-   [latest release](https://github.com/hybrid2102/statusline-for-claude-code/releases/latest)
+   [latest release](https://github.com/hybrid2102/agents-statusline/releases/latest)
    and unzip it anywhere.
 2. Double-click **`install.bat`**.
 3. Restart Claude Code.
@@ -165,7 +165,7 @@ PowerShell, install it by hand:
 ```sh
 mkdir -p ~/.claude
 curl -fsSLo ~/.claude/statusline.mjs \
-  https://github.com/hybrid2102/statusline-for-claude-code/releases/latest/download/statusline.mjs
+  https://github.com/hybrid2102/agents-statusline/releases/latest/download/statusline.mjs
 ```
 
 Then add this to `~/.claude/settings.json`:
@@ -258,7 +258,7 @@ echo '{"model":{"display_name":"test"}}' | node ~/.claude/statusline.mjs
 your profile folder (`~/.claude`). From the next refresh, each input Claude Code sends is
 saved to `claude-statusline-input.json` in your temp folder (`%TEMP%` on Windows). Delete
 `statusline.debug` when you are done. Attaching that file to an
-[issue](https://github.com/hybrid2102/statusline-for-claude-code/issues/new/choose) is
+[issue](https://github.com/hybrid2102/agents-statusline/issues/new/choose) is
 the fastest way to get a fix; remove anything you would rather not publish first.
 
 **The line shows `⚠ statusline: …`.** The script hit an error, but kept showing the folder
