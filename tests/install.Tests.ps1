@@ -73,6 +73,7 @@ Describe 'install.ps1' {
             } else {
                 'node "' + $resolved + '" --update'
             }
+            $skill | Should -Match '(?m)^name: statusline-update$'
             $skill | Should -Match ([regex]::Escape("allowed-tools: Bash($update) PowerShell($update)"))
             $skill | Should -Match ([regex]::Escape("!``$update``"))
             $skill | Should -Match 'disable-model-invocation: true'

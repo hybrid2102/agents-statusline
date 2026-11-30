@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-11-30
+
+### Fixed
+
+- Added `name: statusline-update` to the `/statusline-update` skill frontmatter installed by
+  `install.ps1` (and documented in `README.md`) so clients that require an explicit skill
+  name (such as Mistral) load it properly.
+
 ## [2.0.2] - 2026-11-30
 
 ### Fixed
@@ -146,7 +154,8 @@ First public release.
 - **`claude-profile.bat`** to start Claude Code on an alternative profile, with a
   confirmation before a mistyped name creates an empty one.
 
-[Unreleased]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.4.0...v2.0.0

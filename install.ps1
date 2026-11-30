@@ -411,6 +411,7 @@ if ($Provider -in @('Copilot', 'Antigravity')) {
 $updateCommand = "$command --update"
 $skill = @"
 ---
+name: statusline-update
 description: Update the Claude Code status line to its latest release
 disable-model-invocation: true
 allowed-tools: Bash($updateCommand) PowerShell($updateCommand)

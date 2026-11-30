@@ -212,6 +212,7 @@ For the `/statusline-update` command, save this as
 
 ```markdown
 ---
+name: statusline-update
 description: Update the Claude Code status line to its latest release
 disable-model-invocation: true
 allowed-tools: Bash(node ~/.claude/statusline.mjs --update)

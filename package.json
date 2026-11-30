@@ -1,6 +1,6 @@
 {
   "name": "agents-statusline",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "private": true,
   "description": "A terminal status line for Claude Code, Codex CLI, GitHub Copilot CLI, and Antigravity CLI.",
   "type": "module",
