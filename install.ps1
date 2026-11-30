@@ -419,7 +419,7 @@ allowed-tools: Bash($updateCommand) PowerShell($updateCommand)
 
 !``$updateCommand``
 
-Above is the report of the status line's self-update. Tell the user in one or two sentences whether it was updated, and from which version to which. If it lists changes, summarize them in a few bullet points. Run no other command.
+Above is the report of the status line's self-update, followed by a check of each CLI's configuration. Tell the user in one or two sentences whether it was updated, and from which version to which. If it lists changes, summarize them in a few bullet points. Then report the configuration check: name the CLIs that are fine in one line, and list what was repaired and what the user still has to do. Run no other command.
 "@ -replace "`r`n", "`n"
 
 $failures = 0

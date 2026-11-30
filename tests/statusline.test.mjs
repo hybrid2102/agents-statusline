@@ -13,6 +13,8 @@ import {
   assessWindows,
   changesSince,
   checkForUpdate,
+  doctor,
+  expectedCommand,
   fit,
   formatDuration,
   forwardToOrca,
@@ -21,6 +23,7 @@ import {
   orcaDue,
   orcaEndpoint,
   orcaPane,
+  parseCommand,
   parseGitStatus,
   parseVersion,
   profileDir,
@@ -28,6 +31,7 @@ import {
   selfUpdate,
   truncate,
   updateAvailable,
+  updateSkill,
   visibleWidth,
 } from '../statusline.mjs';
 
@@ -35,6 +39,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'statusline.mjs');
 const fixture = () => JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'input.json'), 'utf8'));
 
+const slash = p => p.replace(/\\/g, '/');
 const plain = s => s.replace(/\x1b\[[0-9;]*m/g, '');
 const RED = '\x1b[31m';
 const YELLOW = '\x1b[33m';
@@ -598,9 +603,17 @@ describe('updates', () => {
     const { file } = install('1.0.0');
     // an invalid URL makes fetch fail at once, without touching the network
     fs.writeFileSync(file, versioned('1.0.0').replace('https://api.github.com', 'http://['));
-    const r = spawnSync(process.execPath, [file, '--update'], { encoding: 'utf8' });
+    // --update ends with the configuration check: never let it near the real home folder
+    const home = path.join(path.dirname(file), 'home');
+    fs.mkdirSync(home);
+    const env = Object.fromEntries(
+      Object.entries(withoutOrca()).filter(([k]) => !/^(home|userprofile|claude_config_dir|codex_home|copilot_home)$/i.test(k)),
+    );
+    const r = spawnSync(process.execPath, [file, '--update'], { encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home } });
     assert.equal(r.status, 0);
     assert.match(r.stdout, /was not updated/);
+    assert.match(r.stdout, /\n\nConfiguration check:\n/);
+    assert.doesNotMatch(r.stdout, /repaired/);
   });
 });
 
@@ -721,5 +734,230 @@ describe('Orca', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe('doctor', () => {
+  const NOW_DATE = new Date(2026, 10, 30, 12, 0, 0);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'statusline-doctor-'));
+  after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  let n = 0;
+  // a fresh home with the script installed in ~/.claude
+  const setup = () => {
+    const home = path.join(tmp, `home${n++}`);
+    const script = path.join(home, '.claude', 'statusline.mjs');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, '// version: 9.9.9\n// https://github.com/hybrid2102/agents-statusline\n');
+    const bin = path.join(home, 'bin');
+    fs.mkdirSync(bin);
+    return { home, script, bin, env: { PATH: bin } };
+  };
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+  };
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const run = (h, extra = {}) =>
+    doctor({ home: h.home, env: h.env, script: h.script, platform: 'win32', now: NOW_DATE, ...extra });
+  const claudeOk = h => {
+    const command = expectedCommand(h.script, 'claude', 'win32');
+    write(path.join(h.home, '.claude', 'settings.json'), { statusLine: { type: 'command', command } });
+    write(path.join(h.home, '.claude', 'skills', 'statusline-update', 'SKILL.md'), updateSkill(command));
+  };
+
+  it('builds the command the installer writes', () => {
+    assert.equal(expectedCommand('C:\\Users\\a b\\x\\statusline.mjs', 'claude', 'win32'), 'node "C:/Users/a b/x/statusline.mjs"');
+    assert.equal(
+      expectedCommand('C:\\Users\\ab\\statusline.mjs', 'antigravity', 'win32'),
+      'node C:/Users/ab/statusline.mjs --provider antigravity',
+    );
+    assert.equal(expectedCommand('C:\\Users\\a b\\statusline.mjs', 'antigravity', 'win32'), null);
+    assert.equal(
+      expectedCommand("/home/o'k/statusline.mjs", 'copilot', 'linux'),
+      "node '/home/o'\\''k/statusline.mjs' --provider copilot",
+    );
+  });
+
+  it('reads the script path back from any quoting', () => {
+    assert.deepEqual(parseCommand('node "C:/x/statusline.mjs" --provider copilot'), {
+      file: 'C:/x/statusline.mjs',
+      quoted: true,
+      rest: '--provider copilot',
+    });
+    assert.deepEqual(parseCommand("node '/h/o'\\''k/statusline.mjs'"), { file: "/h/o'k/statusline.mjs", quoted: true, rest: '' });
+    assert.deepEqual(parseCommand('node C:/x/statusline.mjs'), { file: 'C:/x/statusline.mjs', quoted: false, rest: '' });
+    assert.equal(parseCommand('node other.js'), null);
+    assert.equal(parseCommand('bash ~/.claude/orca-status.sh'), null);
+  });
+
+  it('reports a correct setup as ok and changes nothing', () => {
+    const h = setup();
+    claudeOk(h);
+    const before = fs.readFileSync(path.join(h.home, '.claude', 'settings.json'), 'utf8');
+    const report = run(h);
+    assert.match(report, /Claude Code \(~\/\.claude\): ok/);
+    assert.doesNotMatch(report, /Codex|Copilot|Antigravity/, 'CLIs that are not installed are not listed');
+    assert.equal(fs.readFileSync(path.join(h.home, '.claude', 'settings.json'), 'utf8'), before);
+  });
+
+  it('accepts a working command written differently, such as a ~ path', () => {
+    const h = setup();
+    claudeOk(h);
+    write(path.join(h.home, '.claude', 'settings.json'), { statusLine: { type: 'command', command: 'node ~/.claude/statusline.mjs' } });
+    assert.match(run(h), /Claude Code \(~\/\.claude\): ok/);
+  });
+
+  it('removes the quotes Antigravity on Windows cannot run, keeps a backup and reports a disabled line', () => {
+    const h = setup();
+    const file = path.join(h.home, '.gemini', 'antigravity-cli', 'settings.json');
+    const quoted = `node "${slash(h.script)}" --provider antigravity`;
+    write(file, { theme: 'dark', statusLine: { type: 'command', command: quoted, enabled: false } });
+    const report = run(h);
+    assert.match(report, /Antigravity CLI: repaired; restart agy/);
+    assert.match(report, /run \/statusline enable in agy/);
+    const settings = read(file);
+    assert.equal(settings.statusLine.command, `node ${slash(h.script)} --provider antigravity`);
+    assert.equal(settings.statusLine.enabled, false, 'never turns the line on or off');
+    assert.equal(settings.theme, 'dark');
+    const backups = fs.readdirSync(path.dirname(file)).filter(f => f.startsWith('settings.json.bak-'));
+    assert.equal(backups.length, 1);
+    assert.equal(read(path.join(path.dirname(file), backups[0])).statusLine.command, quoted);
+  });
+
+  it('points a stale copy of the script at the installed one', () => {
+    const h = setup();
+    const file = path.join(h.home, '.copilot', 'settings.json');
+    write(file, { statusLine: { type: 'command', command: 'node "C:/gone/statusline.mjs" --provider copilot' } });
+    assert.match(run(h), /GitHub Copilot CLI: repaired/);
+    assert.equal(read(file).statusLine.command, expectedCommand(h.script, 'copilot', 'win32'));
+  });
+
+  it('leaves other status lines and other statusline.mjs scripts alone', () => {
+    const h = setup();
+    const foreign = path.join(h.home, 'elsewhere', 'statusline.mjs');
+    write(foreign, 'console.log("mine")');
+    write(path.join(h.home, '.claude', 'settings.json'), { statusLine: { type: 'command', command: 'bash ~/.orca/status.sh' } });
+    write(path.join(h.home, '.copilot', 'settings.json'), {
+      statusLine: { type: 'command', command: `node "${slash(foreign)}" --provider copilot` },
+    });
+    const report = run(h);
+    assert.match(report, /Claude Code \(~\/\.claude\): uses another status line/);
+    assert.match(report, /GitHub Copilot CLI: needs attention\n {2}- statusLine runs another statusline\.mjs/);
+    assert.equal(read(path.join(h.home, '.claude', 'settings.json')).statusLine.command, 'bash ~/.orca/status.sh');
+    assert.ok(!fs.existsSync(path.join(h.home, '.claude', 'skills')), 'no skill for a profile that does not use the line');
+  });
+
+  it('does not configure a CLI from scratch', () => {
+    const h = setup();
+    write(path.join(h.home, '.claude', 'settings.json'), { theme: 'dark' });
+    fs.mkdirSync(path.join(h.home, '.copilot'));
+    const report = run(h);
+    assert.match(report, /Claude Code \(~\/\.claude\): not configured/);
+    assert.match(report, /GitHub Copilot CLI: not configured/);
+    assert.deepEqual(read(path.join(h.home, '.claude', 'settings.json')), { theme: 'dark' });
+    assert.ok(!fs.existsSync(path.join(h.home, '.copilot', 'settings.json')));
+  });
+
+  it('installs a missing /statusline-update and updates an older one, but not a hand-written one', () => {
+    const h = setup();
+    claudeOk(h);
+    const skill = path.join(h.home, '.claude', 'skills', 'statusline-update', 'SKILL.md');
+    fs.rmSync(skill);
+    assert.match(run(h), /repaired\n {2}- installed \/statusline-update/);
+    write(skill, '---\nname: statusline-update\n---\n\n!`node "x/statusline.mjs" --update`\n\nOld prompt.');
+    assert.match(run(h), /updated \/statusline-update/);
+    assert.equal(fs.readFileSync(skill, 'utf8'), updateSkill(expectedCommand(h.script, 'claude', 'win32')));
+    write(skill, '---\nname: my-own\n---\nsomething else');
+    assert.match(run(h), /needs attention\n {2}- ~\/\.claude\/skills\/statusline-update\/SKILL\.md was written by hand/);
+  });
+
+  it('checks a settings.json shared by several profiles once', () => {
+    const h = setup();
+    claudeOk(h);
+    fs.mkdirSync(path.join(h.home, '.claude2'));
+    try {
+      fs.symlinkSync(path.join(h.home, '.claude', 'settings.json'), path.join(h.home, '.claude2', 'settings.json'));
+    } catch {
+      return; // symbolic links to files need a privilege on Windows
+    }
+    fs.symlinkSync(path.join(h.home, '.claude', 'skills'), path.join(h.home, '.claude2', 'skills'), 'junction');
+    assert.match(run(h), /^- Claude Code \(~\/\.claude, ~\/\.claude2\): ok$/m);
+  });
+
+  it('never takes over a setup that runs another existing copy of the script', () => {
+    // e.g. the check of a downloaded or test copy, while the CLIs use the installed one
+    const h = setup();
+    claudeOk(h);
+    const elsewhere = path.join(h.home, 'download', 'statusline.mjs');
+    fs.mkdirSync(path.dirname(elsewhere));
+    fs.copyFileSync(h.script, elsewhere);
+    const copilot = path.join(h.home, '.copilot', 'settings.json');
+    write(copilot, { statusLine: { type: 'command', command: expectedCommand(h.script, 'copilot', 'win32') } });
+    const files = [path.join(h.home, '.claude', 'settings.json'), path.join(h.home, '.claude', 'skills', 'statusline-update', 'SKILL.md'), copilot];
+    const before = files.map(f => fs.readFileSync(f, 'utf8'));
+    const report = run(h, { script: elsewhere });
+    assert.match(report, /Claude Code \(~\/\.claude\): needs attention\n {2}- statusLine runs another statusline\.mjs/);
+    assert.match(report, /GitHub Copilot CLI: needs attention/);
+    assert.deepEqual(files.map(f => fs.readFileSync(f, 'utf8')), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(copilot)), ['settings.json'], 'no backup, since nothing changed');
+  });
+
+  it('changes nothing in a dry run', () => {
+    const h = setup();
+    const file = path.join(h.home, '.copilot', 'settings.json');
+    write(file, { statusLine: { type: 'command', command: 'node "C:/gone/statusline.mjs" --provider copilot' } });
+    const report = run(h, { fix: false });
+    assert.match(report, /dry run/);
+    assert.match(report, /statusLine\.command should be: /);
+    assert.equal(read(file).statusLine.command, 'node "C:/gone/statusline.mjs" --provider copilot');
+    assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json']);
+  });
+
+  it('reports the Codex setup without changing it', () => {
+    const h = setup();
+    const file = path.join(h.home, '.codex', 'config.toml');
+    const server = `[mcp_servers.agents-statusline]\ncommand = "node"\nargs = [${JSON.stringify(slash(h.script))}, "--codex-mcp"]\n`;
+    write(
+      file,
+      `[tui]\nstatus_line_provider = { server = "agents-statusline", tool = "statusline" }\n\n${server}\n[features]\ntui_extensions_statusline = true\n`,
+    );
+    assert.match(run(h), /Codex CLI: ok/);
+
+    write(file, server);
+    const report = run(h);
+    assert.match(report, /Codex CLI: needs attention/);
+    assert.match(report, /choose Agent Statusline in \/statusline/);
+    assert.match(report, /enable Custom status line in \/experimental/);
+
+    const old = '[mcp_servers.agents-statusline]\ncommand = "node"\nargs = ["C:/old/statusline.mjs", "--codex-mcp"]\nenabled = false\n';
+    write(file, old);
+    const stale = run(h);
+    assert.match(stale, /codex mcp remove agents-statusline/);
+    assert.match(stale, /disabled in Codex/);
+    assert.equal(fs.readFileSync(file, 'utf8'), old);
+
+    write(file, 'model = "x"\n');
+    assert.match(run(h), /Codex CLI: not configured/);
+  });
+
+  it('names the agent CLIs it does not support', () => {
+    const h = setup();
+    fs.writeFileSync(path.join(h.bin, 'gemini'), '');
+    fs.writeFileSync(path.join(h.bin, 'opencode'), '');
+    assert.match(run(h, { platform: 'linux' }), /Also found, not supported by the status line: gemini, opencode/);
+  });
+
+  it('runs from the command line against the home folder', () => {
+    const h = setup();
+    claudeOk(h);
+    write(path.join(h.home, '.claude', 'settings.json'), { statusLine: { type: 'command', command: `node "${slash(script)}"` } });
+    const base = Object.fromEntries(Object.entries(withoutOrca()).filter(([k]) => !/^(path|home|userprofile)$/i.test(k)));
+    const env = { ...base, HOME: h.home, USERPROFILE: h.home, PATH: h.bin, STATUSLINE_NO_UPDATE_CHECK: '1' };
+    delete env.CLAUDE_CONFIG_DIR;
+    delete env.CODEX_HOME;
+    delete env.COPILOT_HOME;
+    const r = spawnSync(process.execPath, [script, '--doctor', '--dry-run'], { encoding: 'utf8', env });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /^Configuration check \(dry run, nothing changed\):\n- Claude Code \(~\/\.claude\): needs attention/);
   });
 });

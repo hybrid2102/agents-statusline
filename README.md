@@ -220,7 +220,7 @@ allowed-tools: Bash(node ~/.claude/statusline.mjs --update)
 
 !`node ~/.claude/statusline.mjs --update`
 
-Above is the report of the status line's self-update. Tell the user in one or two sentences whether it was updated, and from which version to which. If it lists changes, summarize them in a few bullet points. Run no other command.
+Above is the report of the status line's self-update, followed by a check of each CLI's configuration. Tell the user in one or two sentences whether it was updated, and from which version to which. If it lists changes, summarize them in a few bullet points. Then report the configuration check: name the CLIs that are fine in one line, and list what was repaired and what the user still has to do. Run no other command.
 ```
 
 ### Several profiles
@@ -275,6 +275,24 @@ node ~/.claude/statusline.mjs --update
 ```
 
 Restart Codex after updating so it reloads the MCP server process.
+
+### Checking every CLI
+
+The update ends with a check of each CLI's configuration, which you can also run on its
+own:
+
+```sh
+node ~/.claude/statusline.mjs --doctor            # check and repair
+node ~/.claude/statusline.mjs --doctor --dry-run  # check only
+```
+
+It covers every Claude Code profile in your home folder (and its `/statusline-update`
+command), Codex, Copilot and Antigravity. It repairs, after a timestamped backup, only the
+status line command and the `/statusline-update` skill, and only where the command already
+runs this script or one that no longer exists. Everything else is reported for you to act
+on: a CLI not configured yet (run the installer), a status line turned off, the Codex
+provider or feature, a command running a different `statusline.mjs`. If `skills/` is a link
+into another repository, the report says where the rewritten skill lives.
 
 The check for new releases runs at most **once a day**, in a background process, so the
 line never waits for the network. To turn it off, set `STATUSLINE_NO_UPDATE_CHECK=1`, for

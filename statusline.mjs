@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// version: 2.0.3
+// version: 2.1.0
 //
 // A status line for coding agents that answers five questions at a glance:
 //
@@ -550,6 +550,360 @@ export async function selfUpdate({ get = fetch, file = SELF, test = smokeTest, n
   }
 }
 
+// ---- configuration check ------------------------------------------------------------------
+
+// Every CLI runs this one file, so an update reaches all of them; what can fall behind is
+// each CLI's own configuration, e.g. a command format a later release changed. --doctor
+// checks every CLI that already points at the status line and repairs, with a backup,
+// only the statusLine command and the /statusline-update skill. It never configures a CLI
+// from scratch and never turns anything on or off: the rest is reported for the user.
+
+const UPDATE_PROMPT =
+  "Above is the report of the status line's self-update, followed by a check of each CLI's configuration. " +
+  'Tell the user in one or two sentences whether it was updated, and from which version to which. ' +
+  'If it lists changes, summarize them in a few bullet points. ' +
+  'Then report the configuration check: name the CLIs that are fine in one line, and list what was repaired ' +
+  'and what the user still has to do. Run no other command.';
+
+// Antigravity CLI on Windows runs statusLine.command through cmd /c, which cannot take a
+// quoted path, nor an unquoted one with these characters.
+const CMD_UNSAFE = /[\s&^%!()]/;
+
+const slashes = p => p.replace(/\\/g, '/');
+
+// The command the installer writes for this script and CLI, or null when no command can
+// work (Antigravity on Windows with an unsafe path; the installer then uses an 8.3 path).
+export function expectedCommand(script, provider, platform = process.platform) {
+  const p = slashes(script);
+  let cmd;
+  if (platform !== 'win32') cmd = `node '${p.replace(/'/g, `'\\''`)}'`;
+  else if (provider === 'antigravity') cmd = CMD_UNSAFE.test(p) ? null : `node ${p}`;
+  else cmd = `node "${p}"`;
+  return cmd && (provider === 'claude' ? cmd : `${cmd} --provider ${provider}`);
+}
+
+// node <script> <args>, with the script path double-, single- or not quoted. null when
+// the command does not run a statusline.mjs with node.
+export function parseCommand(command) {
+  const m = String(command).match(
+    /^\s*(?:"[^"]*\bnode(?:\.exe)?"|\S*\bnode(?:\.exe)?)\s+(?:"([^"]*)"|'((?:[^']|'\\'')*)'|(\S+))\s*(.*)$/i,
+  );
+  if (!m) return null;
+  const file = m[1] ?? m[2]?.replace(/'\\''/g, "'") ?? m[3];
+  if (path.basename(slashes(file)).toLowerCase() !== 'statusline.mjs') return null;
+  return { file, quoted: m[3] === undefined, rest: m[4].trim() };
+}
+
+function samePath(a, b, platform) {
+  try {
+    const [x, y] = [a, b].map(p => fs.realpathSync(p));
+    return platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+  } catch {
+    return false;
+  }
+}
+
+// Only a command whose script no longer exists may be pointed at this one. A script that
+// exists is left alone even when it is a copy of this one: the check may be running from
+// a download, a test or a working copy, and must never take over a working setup.
+const isGone = file => !fs.existsSync(file);
+
+function onPath(name, env, platform) {
+  const dirs = String(env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean);
+  const exts = platform === 'win32' ? String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        if (fs.statSync(path.join(dir, name + ext.toLowerCase())).isFile()) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+function backupOf(file, now) {
+  const p = n => String(n).padStart(2, '0');
+  const base = `${file}.bak-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+  for (let suffix = 0; ; suffix++) {
+    const backup = suffix ? `${base}-${suffix}` : base;
+    try {
+      fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
+      return backup;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+}
+
+const readText = file => {
+  const text = fs.readFileSync(file, 'utf8');
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+};
+
+// statusLine in a settings.json (Claude Code, Copilot, Antigravity).
+// state: missing | none | foreign | ok | fixed | problem
+function checkStatusLine(file, provider, o) {
+  const notes = [];
+  let text, settings;
+  try {
+    text = readText(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return { state: 'missing', notes };
+    return { state: 'problem', notes: [`cannot read ${o.show(file)}: ${err.message}`] };
+  }
+  try {
+    settings = text.trim() ? JSON.parse(text) : {};
+  } catch {
+    return { state: 'problem', notes: [`${o.show(file)} is not valid JSON; left untouched`] };
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return { state: 'problem', notes: [`${o.show(file)} is not a JSON object; left untouched`] };
+  }
+  const sl = settings.statusLine;
+  if (!sl || typeof sl !== 'object' || Array.isArray(sl) || typeof sl.command !== 'string') return { state: 'none', notes };
+  const cmd = parseCommand(sl.command);
+  if (!cmd) return { state: 'foreign', notes };
+  if (provider === 'antigravity' && sl.enabled === false) notes.push('the status line is turned off: run /statusline enable in agy');
+
+  const target = cmd.file.replace(/^~(?=[\\/])/, o.home);
+  const rest = provider === 'claude' ? '' : `--provider ${provider}`;
+  const works =
+    sl.type === 'command' &&
+    cmd.rest === rest &&
+    samePath(target, o.script, o.platform) &&
+    !(provider === 'antigravity' && o.platform === 'win32' && cmd.quoted);
+  if (works) return { state: 'ok', notes };
+
+  const command = expectedCommand(o.script, provider, o.platform);
+  if (!command) {
+    notes.unshift(`the command cannot be repaired automatically because the script path contains spaces or special characters; run the installer with -ScriptDir set to a simple path`);
+    return { state: 'problem', notes };
+  }
+  if (!samePath(target, o.script, o.platform) && !isGone(target)) {
+    notes.unshift(`statusLine runs another statusline.mjs (${cmd.file}), not this one (${slashes(o.script)}); left untouched`);
+    return { state: 'problem', notes };
+  }
+  if (!o.fix) {
+    notes.unshift(`statusLine.command should be: ${command}`);
+    return { state: 'problem', notes };
+  }
+  const backup = backupOf(fs.realpathSync(file), o.now);
+  settings.statusLine = { ...sl, type: 'command', command };
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
+  notes.unshift(`repaired statusLine.command (was: ${sl.command}; backup: ${path.basename(backup)})`);
+  return { state: 'fixed', notes };
+}
+
+export function updateSkill(command) {
+  const update = `${command} --update`;
+  return [
+    '---',
+    'name: statusline-update',
+    'description: Update the Claude Code status line to its latest release',
+    'disable-model-invocation: true',
+    `allowed-tools: Bash(${update}) PowerShell(${update})`,
+    '---',
+    '',
+    `!\`${update}\``,
+    '',
+    UPDATE_PROMPT,
+  ].join('\n');
+}
+
+// The /statusline-update skill of a Claude profile: created when missing, rewritten when
+// it is an older version of ours, reported when it was written by hand.
+function checkSkill(dir, o) {
+  const skillDir = path.join(dir, 'skills', 'statusline-update');
+  const file = path.join(skillDir, 'SKILL.md');
+  const want = updateSkill(expectedCommand(o.script, 'claude', o.platform) ?? '');
+  let have = null;
+  try {
+    have = readText(file).replace(/\r\n/g, '\n');
+  } catch {}
+  if (have === want) return null;
+  if (have !== null && !(/^name: statusline-update$/m.test(have) && have.includes('statusline.mjs'))) {
+    return { fixed: false, note: `${o.show(file)} was written by hand; left untouched` };
+  }
+  const runs = have && parseCommand(have.match(/^!`(.*?)\s+--update`$/m)?.[1] ?? '');
+  if (runs) {
+    const target = runs.file.replace(/^~(?=[\\/])/, o.home);
+    if (!samePath(target, o.script, o.platform) && !isGone(target)) {
+      return { fixed: false, note: `/statusline-update runs another statusline.mjs (${runs.file}); left untouched` };
+    }
+  }
+  if (!o.fix) return { fixed: false, note: `/statusline-update ${have === null ? 'is missing' : 'is out of date'}` };
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(file, want);
+  // skills/ is often a link into a repository: say where the file really is
+  const real = fs.realpathSync(file);
+  const resolved = path.resolve(file);
+  const linked = o.platform === 'win32' ? real.toLowerCase() !== resolved.toLowerCase() : real !== resolved;
+  const where = linked ? ` (it lives in ${o.show(real)})` : '';
+  return { fixed: true, note: `${have === null ? 'installed' : 'updated'} /statusline-update${where}` };
+}
+
+function claudeProfiles(o) {
+  const dirs = [];
+  if (o.env.CLAUDE_CONFIG_DIR) dirs.push(path.resolve(o.env.CLAUDE_CONFIG_DIR));
+  try {
+    for (const name of fs.readdirSync(o.home).sort()) {
+      if (name.startsWith('.claude')) dirs.push(path.join(o.home, name));
+    }
+  } catch {}
+  // profiles often share settings.json or skills/ through links: check each file once
+  const groups = new Map();
+  for (const dir of dirs) {
+    const settings = path.join(dir, 'settings.json');
+    let key;
+    try {
+      if (!fs.statSync(dir).isDirectory()) continue;
+      key = fs.realpathSync(settings);
+    } catch {
+      continue;
+    }
+    if (o.platform === 'win32') key = key.toLowerCase();
+    const group = groups.get(key) ?? { dirs: [], settings };
+    if (!group.dirs.includes(dir)) group.dirs.push(dir);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+function checkCodex(o) {
+  const dir = o.env.CODEX_HOME || path.join(o.home, '.codex');
+  const file = path.join(dir, 'config.toml');
+  let text;
+  try {
+    text = readText(file);
+  } catch {
+    if (!fs.existsSync(dir) && !onPath('codex', o.env, o.platform)) return null;
+    return { state: 'none', notes: [] };
+  }
+  const section = text.match(/^\[mcp_servers\.(?:"agents-statusline"|agents-statusline)\][^\S\n]*\n((?:(?!\[).*\n?)*)/m);
+  if (!section) return { state: 'none', notes: [] };
+  const body = section[1];
+  const notes = [];
+  let args = null;
+  try {
+    args = JSON.parse(body.match(/^\s*args\s*=\s*(\[.*\])\s*$/m)?.[1] ?? 'null');
+  } catch {}
+  const command = body.match(/^\s*command\s*=\s*"([^"]*)"/m)?.[1];
+  if (!/^node(\.exe)?$/i.test(path.basename(command ?? '')) || !Array.isArray(args) || args.length !== 2 || args[1] !== '--codex-mcp') {
+    notes.push('the agents-statusline MCP server has an unexpected configuration; left untouched');
+  } else if (!samePath(String(args[0]), o.script, o.platform)) {
+    notes.push(
+      `the MCP server runs ${args[0]}, not ${slashes(o.script)}: run \`codex mcp remove agents-statusline\`, then the installer with -Provider Codex`,
+    );
+  }
+  if (/^\s*enabled\s*=\s*false\s*$/m.test(body)) notes.push('the MCP server is disabled in Codex');
+  if (!/^\s*status_line_provider\s*=.*["']agents-statusline["']/m.test(text)) {
+    notes.push('not selected yet: choose Agent Statusline in /statusline');
+  }
+  if (!/^\s*tui_extensions_statusline\s*=\s*true\s*$/m.test(text)) {
+    notes.push('enable Custom status line in /experimental, then restart Codex');
+  }
+  return { state: notes.length ? 'problem' : 'ok', notes };
+}
+
+const UNSUPPORTED = ['gemini', 'opencode', 'cursor-agent', 'qwen', 'amp', 'crush', 'goose', 'aider', 'kiro-cli', 'droid', 'kimi'];
+
+// Checks, and with fix repairs, the configuration of every CLI that uses this script.
+// Returns a plain-text report.
+export function doctor({
+  home = os.homedir(),
+  env = process.env,
+  platform = process.platform,
+  script = SELF,
+  fix = true,
+  now = new Date(),
+} = {}) {
+  const show = p => {
+    const rel = path.relative(home, p);
+    return slashes(rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? `~/${rel}` : p);
+  };
+  const o = { home, env, platform, script, fix, now, show };
+  const lines = [];
+  const report = (label, state, notes, restart) => {
+    const head = {
+      ok: 'ok',
+      fixed: `repaired${restart ? `; restart ${restart} to apply` : ''}`,
+      problem: 'needs attention',
+      none: 'not configured (run the installer to add it)',
+      foreign: 'uses another status line; left untouched',
+    }[state];
+    lines.push(`- ${label}: ${head}`, ...notes.map(n => `  - ${n}`));
+  };
+  const attempt = (label, check) => {
+    try {
+      check();
+    } catch (err) {
+      lines.push(`- ${label}: the check failed: ${err.message}`);
+    }
+  };
+
+  for (const group of claudeProfiles(o)) {
+    const label = `Claude Code (${group.dirs.map(show).join(', ')})`;
+    attempt(label, () => {
+      const r = checkStatusLine(group.settings, 'claude', o);
+      if (r.state === 'missing') return;
+      if (r.state === 'ok' || r.state === 'fixed') {
+        const seen = new Set();
+        for (const dir of group.dirs) {
+          let key = path.join(dir, 'skills');
+          try {
+            key = fs.realpathSync(key);
+          } catch {}
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const s = checkSkill(dir, o);
+          if (!s) continue;
+          r.notes.push(s.note);
+          if (s.fixed) r.state = 'fixed';
+          else if (r.state === 'ok') r.state = 'problem';
+        }
+      }
+      report(label, r.state, r.notes, null);
+    });
+  }
+
+  attempt('Codex CLI', () => {
+    const r = checkCodex(o);
+    if (r) report('Codex CLI', r.state, r.notes, null);
+  });
+
+  for (const [label, provider, dir, bin, restart] of [
+    ['GitHub Copilot CLI', 'copilot', env.COPILOT_HOME || path.join(home, '.copilot'), 'copilot', 'Copilot CLI'],
+    ['Antigravity CLI', 'antigravity', path.join(home, '.gemini', 'antigravity-cli'), 'agy', 'agy'],
+  ]) {
+    attempt(label, () => {
+      if (!fs.existsSync(dir) && !onPath(bin, env, platform)) return;
+      const r = checkStatusLine(path.join(dir, 'settings.json'), provider, o);
+      report(label, r.state === 'missing' ? 'none' : r.state, r.notes, restart);
+    });
+  }
+
+  const others = UNSUPPORTED.filter(name => onPath(name, env, platform));
+  if (others.length) lines.push(`- Also found, not supported by the status line: ${others.join(', ')}`);
+
+  return [
+    `Configuration check${fix ? '' : ' (dry run, nothing changed)'}:`,
+    ...(lines.length ? lines : ['- no supported CLI found']),
+  ].join('\n');
+}
+
+// The check of the script now in place, which after an update is the new version: it
+// knows the configuration that version expects.
+function doctorOfInstalled() {
+  const r = spawnSync(process.execPath, [SELF, '--doctor'], {
+    encoding: 'utf8',
+    env: { ...process.env, [NO_CHECK_ENV]: '1' },
+    timeout: 20000,
+    windowsHide: true,
+  });
+  const out = (r.stdout || '').trim();
+  return out || `The configuration check did not run: ${(r.stderr || r.error?.message || 'no output').trim()}`;
+}
+
 // ---- layout -------------------------------------------------------------------------------
 
 // Every segment opens with its own emoji, which already marks where it starts: a plain gap
@@ -938,7 +1292,15 @@ const flag = main ? process.argv[2] : undefined;
 if (flag === '--version') {
   console.log(parseVersion(fs.readFileSync(SELF, 'utf8')) || 'unversioned');
 } else if (flag === '--update') {
-  selfUpdate().then(console.log, err => console.log(`The status line was not updated: ${err.message}`));
+  selfUpdate()
+    .catch(err => `The status line was not updated: ${err.message}`)
+    .then(report => console.log(`${report}\n\n${doctorOfInstalled()}`));
+} else if (flag === '--doctor') {
+  try {
+    console.log(doctor({ fix: process.argv[3] !== '--dry-run' }));
+  } catch (err) {
+    console.log(`The configuration check failed: ${err.message}`);
+  }
 } else if (flag === '--check-update') {
   checkForUpdate().catch(() => {});
 } else if (flag === '--orca-forward') {
@@ -951,7 +1313,7 @@ if (flag === '--version') {
 } else if (main) {
   const provider = flag === '--provider' ? process.argv[3] : 'claude';
   if (!['claude', 'copilot', 'antigravity'].includes(provider) || (flag && flag !== '--provider')) {
-    console.error('Usage: node statusline.mjs [--provider claude|copilot|antigravity | --codex-mcp | --update | --version]');
+    console.error('Usage: node statusline.mjs [--provider claude|copilot|antigravity | --codex-mcp | --update | --doctor [--dry-run] | --version]');
     process.exit(1);
   }
   let input = '';

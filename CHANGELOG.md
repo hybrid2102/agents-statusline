@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-30
+
+### Added
+
+- `node statusline.mjs --doctor` checks the configuration of every supported CLI that uses
+  the status line: each Claude Code profile (with its `/statusline-update` command), Codex,
+  Copilot and Antigravity. It repairs, with a timestamped backup, only `statusLine.command`
+  and the `/statusline-update` skill, and only when the command points at this script or at
+  one that no longer exists. It never configures a CLI from scratch, never turns the line
+  on or off, and only reports on Codex. `--doctor --dry-run` changes nothing. Profiles
+  sharing `settings.json` or `skills/` through links are checked once, and other agent CLIs
+  found on the `PATH` are named as not supported.
+- `/statusline-update` (and `--update`) ends with the check of the version now installed,
+  so a release that changes a CLI's expected command repairs it on update.
+
+### Changed
+
+- The `/statusline-update` prompt asks Claude to report the configuration check as well.
+
 ## [2.0.3] - 2026-11-30
 
 ### Fixed
