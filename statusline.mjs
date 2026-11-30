@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// version: 2.0.1
+// version: 2.0.2
 //
 // A status line for coding agents that answers five questions at a glance:
 //
@@ -185,6 +185,7 @@ export function gitInfo(dir, timeout = 1500) {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       cwd: dir,
+      env: { ...process.env, LC_ALL: 'C' },
       timeout,
       windowsHide: true,
     });

@@ -51,7 +51,12 @@ Describe 'install.ps1' {
 
             $settings = Read-SettingFile $configDir
             $settings.statusLine.type | Should -Be 'command'
-            $expected = 'node "' + ((Resolve-Path $installed).Path -replace '\\', '/') + '"'
+            $resolved = (Resolve-Path $installed).Path -replace '\\', '/'
+            $expected = if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+                "node '" + $resolved.Replace("'", "'\''") + "'"
+            } else {
+                'node "' + $resolved + '"'
+            }
             $settings.statusLine.command | Should -Be $expected
             Get-Backup $configDir | Should -HaveCount 0
         }
@@ -62,7 +67,12 @@ Describe 'install.ps1' {
             $run.Output | Should -Match '/statusline-update command installed'
 
             $skill = Get-Content -Raw -LiteralPath (Join-Path $configDir 'skills\statusline-update\SKILL.md')
-            $update = 'node "' + ((Resolve-Path $installed).Path -replace '\\', '/') + '" --update'
+            $resolved = (Resolve-Path $installed).Path -replace '\\', '/'
+            $update = if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+                "node '" + $resolved.Replace("'", "'\''") + "' --update"
+            } else {
+                'node "' + $resolved + '" --update'
+            }
             $skill | Should -Match ([regex]::Escape("allowed-tools: Bash($update) PowerShell($update)"))
             $skill | Should -Match ([regex]::Escape("!``$update``"))
             $skill | Should -Match 'disable-model-invocation: true'

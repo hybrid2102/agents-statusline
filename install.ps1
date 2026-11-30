@@ -374,12 +374,14 @@ console.log(current ? `replaced|${backup}|${current.command || ''}` : `added|${b
 # with: "~" is expanded by bash, but not by cmd.exe nor by every PowerShell version.
 $resolvedTarget = (Resolve-Path -LiteralPath $target).Path
 $scriptPath = $resolvedTarget -replace '\\', '/'
-$command = 'node "' + $scriptPath + '"'
+if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+    # All JSON-based CLIs run commands with sh on Unix. Protect shell metacharacters in the path.
+    $command = "node '" + $scriptPath.Replace("'", "'\''") + "'"
+} else {
+    $command = 'node "' + $scriptPath + '"'
+}
 if ($Provider -in @('Copilot', 'Antigravity')) {
-    if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
-        # Both CLIs run commands with sh on Unix. Protect shell metacharacters in the path.
-        $command = "node '" + $scriptPath.Replace("'", "'\''") + "'"
-    } elseif ($Provider -eq 'Antigravity') {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\' -and $Provider -eq 'Antigravity') {
         # Antigravity CLI on Windows runs statusLine.command through cmd /c with Go's
         # argument escaping, which turns embedded quotes into literal \" for node.
         $antigravityPath = $scriptPath
@@ -389,7 +391,9 @@ if ($Provider -in @('Copilot', 'Antigravity')) {
                 if ($shortDir) {
                     $antigravityPath = ($shortDir -replace '\\', '/') + '/' + [System.IO.Path]::GetFileName($resolvedTarget)
                 }
-            } catch {}
+            } catch {
+                Write-Verbose "Could not resolve 8.3 short path: $_"
+            }
         }
         if ($antigravityPath -notmatch '[\s&^%!()]') {
             $command = 'node ' + $antigravityPath

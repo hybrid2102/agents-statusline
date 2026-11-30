@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-11-30
+
+### Fixed
+
+- `git status --porcelain --branch` now runs with `LC_ALL=C` so non-English locales on Linux
+  no longer break branch names, ahead/behind counts, or `[gone]` detection.
+- On Unix, the installer now uses single quotes for Claude Code's `statusLine.command` (and
+  `/statusline-update` skill) as well as Copilot and Antigravity, protecting shell
+  metacharacters in the script path.
+- Resolved the PSScriptAnalyzer empty-catch warning in `install.ps1`.
+
 ## [2.0.1] - 2026-11-29
 
 ### Fixed
@@ -135,7 +146,8 @@ First public release.
 - **`claude-profile.bat`** to start Claude Code on an alternative profile, with a
   confirmation before a mistyped name creates an empty one.
 
-[Unreleased]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/hybrid2102/agents-statusline/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.4.0...v2.0.0
 [1.4.0]: https://github.com/hybrid2102/agents-statusline/compare/v1.3.0...v1.4.0
